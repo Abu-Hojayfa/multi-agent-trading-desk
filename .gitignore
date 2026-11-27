@@ -1,0 +1,36 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+
+# Local virtual environment & uv toolchains
+.venv/
+.uv_cache/
+.uv_python/
+
+# Third-party cloned repositories
+vendor/
+
+# Python build/test caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Raw market data & ephemeral runtime outputs
+data/*.csv
+data/*.parquet
+data/morning_brief_*.txt
+data/staged_bracket_orders.json
+data/*backtest*.json
+data/historical_event_*.json
+*.log
+
+# OS / Agent scratch files
+.DS_Store
+Thumbs.db
+.agents/
+scratch/
