@@ -19,6 +19,26 @@ from typing import Any, Dict, List, Optional, Tuple
 from config.settings import get_config
 
 
+def _mongo_uri(db_path: Optional[Path] = None) -> Optional[str]:
+    if db_path is not None:
+        return None
+    uri = (os.getenv("MONGODB_URI") or os.getenv("MONGO_URL") or "").strip()
+    return uri or None
+
+
+def _is_mongo(db_path: Optional[Path] = None) -> bool:
+    return _mongo_uri(db_path) is not None
+
+
+def _mongo_db(db_path: Optional[Path] = None):
+    from pymongo import MongoClient
+
+    uri = _mongo_uri(db_path)
+    client = MongoClient(uri, serverSelectionTimeoutMS=5000)
+    db_name = os.getenv("MONGODB_DB", "trading_desk").strip() or "trading_desk"
+    return client.get_default_database(default=db_name)
+
+
 def _database_url(db_path: Optional[Path] = None) -> Optional[str]:
     if db_path is not None:
         return None
@@ -58,6 +78,13 @@ def _q(sql: str, is_pg: bool) -> str:
 
 
 def init_db(db_path: Optional[Path] = None) -> Path:
+    if _is_mongo(db_path):
+        db = _mongo_db(db_path)
+        db["pipeline_runs"].create_index("run_id", unique=True)
+        db["predictions"].create_index([("timestamp_utc", -1)])
+        db["predictions"].create_index([("ticker", 1), ("status", 1)])
+        return Path("mongodb")
+
     is_pg = _is_postgres(db_path)
     path = db_path or (_db_path() if not is_pg else Path("postgresql"))
     pk_def = "SERIAL PRIMARY KEY" if is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
@@ -121,12 +148,61 @@ def record_pipeline_snapshot(
     db_path: Optional[Path] = None,
 ) -> str:
     """Persist an overnight pipeline run and all ticker predictions."""
-    is_pg = _is_postgres(db_path)
     init_db(db_path)
     ts = timestamp_utc or datetime.now(timezone.utc).isoformat()
     run_id = datetime.now(timezone.utc).strftime("run_%Y%m%d_%H%M%S")
     order_by_ticker = {str(o.get("ticker", "")).upper(): o for o in orders}
 
+    pred_docs: List[Dict[str, Any]] = []
+    for fc in forecasts:
+        tkr = str(fc.get("ticker", "")).upper()
+        ord_item = order_by_ticker.get(tkr, {})
+        decision = str(ord_item.get("action") or ("HOLD" if not fc.get("passes_filter") else "HOLD"))
+        pred_docs.append(
+            {
+                "run_id": run_id,
+                "timestamp_utc": ts,
+                "ticker": tkr,
+                "horizon_hours": int(horizon_hours),
+                "predicted_direction": str(fc.get("consensus_direction", "NEUTRAL")),
+                "consensus_score": float(fc.get("consensus_score", 0.0)),
+                "passes_filter": 1 if fc.get("passes_filter") else 0,
+                "expected_return_pct": float(fc.get("expected_return_pct", 0.0)),
+                "p10_price": fc.get("p10_price"),
+                "p50_price": fc.get("p50_price"),
+                "p90_price": fc.get("p90_price"),
+                "decision": decision,
+                "entry_price": ord_item.get("entry_price") or fc.get("last_close"),
+                "stop_loss": ord_item.get("stop_loss"),
+                "tp1": ord_item.get("take_profit_1"),
+                "tp2": ord_item.get("take_profit_2"),
+                "tp3": ord_item.get("take_profit_3"),
+                "why_this_could_fail": ord_item.get("why_this_could_fail", ""),
+                "status": "STAGED" if decision in ("BUY", "SELL") else "FILTERED",
+            }
+        )
+
+    if _is_mongo(db_path):
+        db = _mongo_db(db_path)
+        db["pipeline_runs"].update_one(
+            {"run_id": run_id},
+            {
+                "$set": {
+                    "run_id": run_id,
+                    "timestamp_utc": ts,
+                    "market_regime": market_regime,
+                    "geopolitical_risk_score": float(geopolitical_risk_score),
+                    "headlines_json": json.dumps(headlines),
+                    "brief_text": brief_text,
+                }
+            },
+            upsert=True,
+        )
+        if pred_docs:
+            db["predictions"].insert_many(pred_docs)
+        return run_id
+
+    is_pg = _is_postgres(db_path)
     with closing(_connect(db_path)) as conn:
         conn.execute(
             _q(
@@ -145,10 +221,7 @@ def record_pipeline_snapshot(
             ),
             (run_id, ts, market_regime, float(geopolitical_risk_score), json.dumps(headlines), brief_text),
         )
-        for fc in forecasts:
-            tkr = str(fc.get("ticker", "")).upper()
-            ord_item = order_by_ticker.get(tkr, {})
-            decision = str(ord_item.get("action") or ("HOLD" if not fc.get("passes_filter") else "HOLD"))
+        for doc in pred_docs:
             conn.execute(
                 _q(
                     """
@@ -162,25 +235,25 @@ def record_pipeline_snapshot(
                     is_pg,
                 ),
                 (
-                    run_id,
-                    ts,
-                    tkr,
-                    int(horizon_hours),
-                    str(fc.get("consensus_direction", "NEUTRAL")),
-                    float(fc.get("consensus_score", 0.0)),
-                    1 if fc.get("passes_filter") else 0,
-                    float(fc.get("expected_return_pct", 0.0)),
-                    fc.get("p10_price"),
-                    fc.get("p50_price"),
-                    fc.get("p90_price"),
-                    decision,
-                    ord_item.get("entry_price") or fc.get("last_close"),
-                    ord_item.get("stop_loss"),
-                    ord_item.get("take_profit_1"),
-                    ord_item.get("take_profit_2"),
-                    ord_item.get("take_profit_3"),
-                    ord_item.get("why_this_could_fail", ""),
-                    "STAGED" if decision in ("BUY", "SELL") else "FILTERED",
+                    doc["run_id"],
+                    doc["timestamp_utc"],
+                    doc["ticker"],
+                    doc["horizon_hours"],
+                    doc["predicted_direction"],
+                    doc["consensus_score"],
+                    doc["passes_filter"],
+                    doc["expected_return_pct"],
+                    doc["p10_price"],
+                    doc["p50_price"],
+                    doc["p90_price"],
+                    doc["decision"],
+                    doc["entry_price"],
+                    doc["stop_loss"],
+                    doc["tp1"],
+                    doc["tp2"],
+                    doc["tp3"],
+                    doc["why_this_could_fail"],
+                    doc["status"],
                 ),
             )
         conn.commit()
@@ -188,12 +261,16 @@ def record_pipeline_snapshot(
 
 
 def list_runs(limit: int = 10, db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
-    is_pg = _is_postgres(db_path)
     init_db(db_path)
-    with closing(_connect(db_path)) as conn:
-        rows = conn.execute(
-            _q("SELECT * FROM pipeline_runs ORDER BY timestamp_utc DESC LIMIT ?", is_pg), (int(limit),)
-        ).fetchall()
+    if _is_mongo(db_path):
+        db = _mongo_db(db_path)
+        rows = list(db["pipeline_runs"].find({}, {"_id": 0}).sort("timestamp_utc", -1).limit(int(limit)))
+    else:
+        is_pg = _is_postgres(db_path)
+        with closing(_connect(db_path)) as conn:
+            rows = conn.execute(
+                _q("SELECT * FROM pipeline_runs ORDER BY timestamp_utc DESC LIMIT ?", is_pg), (int(limit),)
+            ).fetchall()
     out = []
     for r in rows:
         d = dict(r)
@@ -206,8 +283,16 @@ def list_runs(limit: int = 10, db_path: Optional[Path] = None) -> List[Dict[str,
 
 
 def list_predictions(limit: int = 200, ticker: Optional[str] = None, db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
-    is_pg = _is_postgres(db_path)
     init_db(db_path)
+    if _is_mongo(db_path):
+        db = _mongo_db(db_path)
+        query = {"ticker": ticker.upper()} if ticker else {}
+        docs = list(db["predictions"].find(query).sort([("timestamp_utc", -1), ("_id", -1)]).limit(int(limit)))
+        for d in docs:
+            d["id"] = str(d.pop("_id"))
+        return docs
+
+    is_pg = _is_postgres(db_path)
     with closing(_connect(db_path)) as conn:
         if ticker:
             rows = conn.execute(
@@ -222,6 +307,41 @@ def list_predictions(limit: int = 200, ticker: Optional[str] = None, db_path: Op
     return [dict(r) for r in rows]
 
 
+def _evaluate_prediction_outcome(row: Dict[str, Any], bars: Any) -> Tuple[float, str, float]:
+    """Evaluate a matured prediction against actual OHLC bars."""
+    entry = float(row["entry_price"] or bars["open"].iloc[0])
+    sl = row["stop_loss"]
+    tp1 = row["tp1"]
+    action = row["decision"]
+    outcome = "TIMEOUT"
+    exit_price = float(bars["close"].iloc[-1])
+
+    for _, bar in bars.iterrows():
+        hi = float(bar["high"])
+        lo = float(bar["low"])
+        if action == "BUY":
+            if sl is not None and lo <= float(sl):
+                outcome = "LOSS_SL"
+                exit_price = float(sl)
+                break
+            if tp1 is not None and hi >= float(tp1):
+                outcome = "WIN_TP"
+                exit_price = float(tp1)
+                break
+        elif action == "SELL":
+            if sl is not None and hi >= float(sl):
+                outcome = "LOSS_SL"
+                exit_price = float(sl)
+                break
+            if tp1 is not None and lo <= float(tp1):
+                outcome = "WIN_TP"
+                exit_price = float(tp1)
+                break
+
+    pnl_pct = ((exit_price - entry) / entry * 100.0) if action == "BUY" else ((entry - exit_price) / entry * 100.0)
+    return round(exit_price, 5), outcome, round(pnl_pct, 4)
+
+
 def resolve_pending_predictions(db_path: Optional[Path] = None) -> int:
     """
     Resolve matured STAGED predictions against actual market bars (Dukascopy/yfinance).
@@ -229,71 +349,66 @@ def resolve_pending_predictions(db_path: Optional[Path] = None) -> int:
     """
     from modules.backtester.data_loader import SYMBOL_TO_DUKASCOPY, load_historical_data
 
-    is_pg = _is_postgres(db_path)
     init_db(db_path)
     now = datetime.now(timezone.utc)
     resolved_count = 0
 
+    def _fetch_bars(row: Dict[str, Any]):
+        entry_dt = datetime.fromisoformat(row["timestamp_utc"].replace("Z", "+00:00"))
+        horizon_end = entry_dt + timedelta(hours=int(row["horizon_hours"]))
+        if now < horizon_end + timedelta(hours=1):
+            return None
+        ticker = str(row["ticker"]).upper()
+        if ticker not in SYMBOL_TO_DUKASCOPY:
+            return None
+        try:
+            bars = load_historical_data(
+                symbol=ticker,
+                start_utc=entry_dt,
+                end_utc=horizon_end,
+                timeframe="1h",
+                use_cache=True,
+                allow_synthetic=False,
+            )
+        except Exception:
+            return None
+        return None if bars.empty else bars
+
+    if _is_mongo(db_path):
+        db = _mongo_db(db_path)
+        pending = list(db["predictions"].find({"status": "STAGED", "decision": {"$in": ["BUY", "SELL"]}}))
+        for row in pending:
+            bars = _fetch_bars(row)
+            if bars is None:
+                continue
+            exit_px, outcome, pnl_pct = _evaluate_prediction_outcome(row, bars)
+            db["predictions"].update_one(
+                {"_id": row["_id"]},
+                {
+                    "$set": {
+                        "status": "RESOLVED",
+                        "actual_exit_price": exit_px,
+                        "actual_outcome": outcome,
+                        "realized_pnl": pnl_pct,
+                        "resolved_at_utc": now.isoformat(),
+                    }
+                },
+            )
+            resolved_count += 1
+        return resolved_count
+
+    is_pg = _is_postgres(db_path)
     with closing(_connect(db_path)) as conn:
         pending = conn.execute(
             "SELECT * FROM predictions WHERE status = 'STAGED' AND decision IN ('BUY', 'SELL')"
         ).fetchall()
 
-        for row in pending:
-            entry_dt = datetime.fromisoformat(row["timestamp_utc"].replace("Z", "+00:00"))
-            horizon_end = entry_dt + timedelta(hours=int(row["horizon_hours"]))
-            if now < horizon_end + timedelta(hours=1):
+        for row_raw in pending:
+            row = dict(row_raw)
+            bars = _fetch_bars(row)
+            if bars is None:
                 continue
-
-            ticker = str(row["ticker"]).upper()
-            if ticker not in SYMBOL_TO_DUKASCOPY:
-                continue
-
-            try:
-                bars = load_historical_data(
-                    symbol=ticker,
-                    start_utc=entry_dt,
-                    end_utc=horizon_end,
-                    timeframe="1h",
-                    use_cache=True,
-                    allow_synthetic=False,
-                )
-            except Exception:
-                continue
-
-            if bars.empty:
-                continue
-
-            entry = float(row["entry_price"] or bars["open"].iloc[0])
-            sl = row["stop_loss"]
-            tp1 = row["tp1"]
-            action = row["decision"]
-            outcome = "TIMEOUT"
-            exit_price = float(bars["close"].iloc[-1])
-
-            for _, bar in bars.iterrows():
-                hi = float(bar["high"])
-                lo = float(bar["low"])
-                if action == "BUY":
-                    if sl is not None and lo <= float(sl):
-                        outcome = "LOSS_SL"
-                        exit_price = float(sl)
-                        break
-                    if tp1 is not None and hi >= float(tp1):
-                        outcome = "WIN_TP"
-                        exit_price = float(tp1)
-                        break
-                elif action == "SELL":
-                    if sl is not None and hi >= float(sl):
-                        outcome = "LOSS_SL"
-                        exit_price = float(sl)
-                        break
-                    if tp1 is not None and lo <= float(tp1):
-                        outcome = "WIN_TP"
-                        exit_price = float(tp1)
-                        break
-
-            pnl_pct = ((exit_price - entry) / entry * 100.0) if action == "BUY" else ((entry - exit_price) / entry * 100.0)
+            exit_px, outcome, pnl_pct = _evaluate_prediction_outcome(row, bars)
             conn.execute(
                 _q(
                     """
@@ -307,7 +422,7 @@ def resolve_pending_predictions(db_path: Optional[Path] = None) -> int:
                     """,
                     is_pg,
                 ),
-                (round(exit_price, 5), outcome, round(pnl_pct, 4), now.isoformat(), row["id"]),
+                (exit_px, outcome, pnl_pct, now.isoformat(), row["id"]),
             )
             resolved_count += 1
         conn.commit()

@@ -12,5 +12,6 @@ numpy==2.4.6
 alpaca-py==0.44.0
 dukascopy-python==5.0.0
 psycopg[binary]>=3.2.0
+pymongo>=4.6.0
 worldmonitor-sdk==0.1.2
 finnhub-python>=2.4.19
