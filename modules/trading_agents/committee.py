@@ -73,11 +73,13 @@ class TradingCommittee:
         config: Optional[LLMConfig] = None,
         risk_config: Optional[RiskConfig] = None,
         kronos_config: Optional[KronosConfig] = None,
+        strategy_config: Optional[Any] = None,
     ):
         cfg = get_config()
         self.config = config or cfg.llm
         self.risk_config = risk_config or cfg.risk
         self.kronos_config = kronos_config or cfg.kronos
+        self.strategy_config = strategy_config or getattr(cfg, "strategy", None)
         self.client = self._init_llm_client()
 
     def _init_llm_client(self):
@@ -406,14 +408,165 @@ class TradingCommittee:
 
         return decision, "", rr
 
+    def compute_momentum_signal(self, history_df: Any) -> Optional[Dict[str, float]]:
+        """Compute Daily-ATR Momentum signal (EMA10d/30d/60d + 72h return + 14d daily ATR)."""
+        if history_df is None or len(history_df) < 1440:
+            return None
+        sc = self.strategy_config
+        lb_bars = int(getattr(sc, "momentum_lookback_bars", 72))
+        min_ret = float(getattr(sc, "momentum_min_return_pct", 0.008))
+        if len(history_df) <= lb_bars + 1:
+            return None
+
+        closes = history_df["close"].astype(float)
+        highs = history_df["high"].astype(float)
+        lows = history_df["low"].astype(float)
+
+        ema10d = float(closes.ewm(span=240, adjust=False).mean().iloc[-1])
+        ema30d = float(closes.ewm(span=720, adjust=False).mean().iloc[-1])
+        ema60d = float(closes.ewm(span=1440, adjust=False).mean().iloc[-1])
+        c_now = float(closes.iloc[-1])
+        c_prev = float(closes.iloc[-1 - lb_bars])
+        if c_prev <= 0 or not math.isfinite(c_now):
+            return None
+        r72 = (c_now / c_prev) - 1.0
+
+        # 14-day rolling 24h range as daily ATR
+        h24 = highs.rolling(24).max()
+        l24 = lows.rolling(24).min()
+        daily_ranges = (h24 - l24).dropna()
+        if len(daily_ranges) >= 24 * 14:
+            daily_atr = float(daily_ranges.iloc[-24 * 14 :: 24].mean())
+        elif len(daily_ranges) > 0:
+            daily_atr = float(daily_ranges.iloc[::24].mean())
+        else:
+            daily_atr = 0.0
+
+        if not math.isfinite(daily_atr) or daily_atr <= 0.0:
+            return None
+
+        if ema10d > ema30d > ema60d and r72 > min_ret:
+            direction = 1.0
+        elif ema10d < ema30d < ema60d and r72 < -min_ret:
+            direction = -1.0
+        else:
+            direction = 0.0
+
+        return {
+            "direction": direction,
+            "entry": c_now,
+            "daily_atr": daily_atr,
+            "r72": r72,
+            "ema10d": ema10d,
+            "ema30d": ema30d,
+            "ema60d": ema60d,
+        }
+
+    def _evaluate_momentum_override(
+        self,
+        ticker: str,
+        macro: MacroBrief,
+        forecast: ForecastConsensus,
+        history_df: Any,
+    ) -> TradeProposal:
+        """Daily-ATR momentum committee synthesis using Kronos as a chaos/extremes filter."""
+        sig = self.compute_momentum_signal(history_df)
+        sc = self.strategy_config
+        sl_mult = float(getattr(sc, "daily_atr_sl_mult", 1.5))
+        rr_target = float(getattr(sc, "momentum_rr_target", 2.2))
+        chaos_mult = float(getattr(sc, "kronos_chaos_atr_mult", 4.0))
+        contrary_veto = float(getattr(sc, "kronos_contrary_veto_pct", 0.95))
+
+        if sig is None or sig["direction"] == 0.0:
+            entry = float(getattr(forecast, "suggested_entry", 0.0) or 0.0)
+            return TradeProposal(
+                ticker=ticker,
+                decision="HOLD",
+                confidence_score=0.0,
+                entry_price=entry,
+                stop_loss=entry,
+                take_profit_1=entry,
+                take_profit_2=entry,
+                take_profit_3=entry,
+                reward_to_risk=0.0,
+                bull_arguments=["Awaiting EMA10d/30d/60d + 72h momentum alignment."],
+                bear_arguments=["VETO: Daily-ATR momentum alignment not met"],
+                why_this_could_fail="Choppy / non-trending regime.",
+                committee_verdict_summary=f"HOLD ({ticker}): Daily-ATR momentum alignment not met.",
+                veto_reason="Daily-ATR momentum alignment not met",
+            )
+
+        is_buy = sig["direction"] > 0.0
+        decision = "BUY" if is_buy else "SELL"
+        entry = sig["entry"]
+        daily_atr = sig["daily_atr"]
+        sl_dist = daily_atr * sl_mult
+        stop = entry - sl_dist if is_buy else entry + sl_dist
+        tp1 = entry + rr_target * sl_dist if is_buy else entry - rr_target * sl_dist
+        tp2 = entry + 3.0 * sl_dist if is_buy else entry - 3.0 * sl_dist
+        tp3 = entry + 4.0 * sl_dist if is_buy else entry - 4.0 * sl_dist
+        rr = round(rr_target, 2)
+
+        veto_reason = ""
+        # Kronos chaos / extreme contrary veto
+        p10 = self._finite_float_or_none(getattr(forecast, "p10_price", None))
+        p90 = self._finite_float_or_none(getattr(forecast, "p90_price", None))
+        if p10 is not None and p90 is not None and abs(p90 - p10) > chaos_mult * daily_atr:
+            veto_reason = f"Kronos chaos filter: path spread {abs(p90 - p10):.2f} > {chaos_mult:.1f}x daily ATR ({daily_atr:.2f})"
+        else:
+            cons = self._coerce_float(getattr(forecast, "consensus_score", 0.0), 0.0)
+            cdir = str(getattr(forecast, "consensus_direction", "") or "")
+            if cons >= contrary_veto and ((is_buy and cdir == "BEARISH") or ((not is_buy) and cdir == "BULLISH")):
+                veto_reason = f"Kronos extreme contrary consensus ({cons*100:.1f}% {cdir})"
+
+        final_dec = "HOLD" if veto_reason else decision
+        bull_args = [
+            f"Daily-ATR Momentum aligned {decision}: EMA10d={sig['ema10d']:.2f}, EMA30d={sig['ema30d']:.2f}, EMA60d={sig['ema60d']:.2f}, 72h={sig['r72']*100:+.2f}%.",
+            f"Daily ATR(14d)={daily_atr:.2f}; SL={sl_mult:.2f}x ATR ({sl_dist:.2f}), TP1={rr:.2f}R.",
+        ]
+        bear_args = [
+            f"Macro regime '{macro.market_regime}' (geo={macro.geopolitical_risk_score:.2f}) monitored for trend reversal.",
+        ]
+        if veto_reason:
+            bear_args.append(f"VETO: {veto_reason}")
+
+        return TradeProposal(
+            ticker=ticker,
+            decision=final_dec,
+            confidence_score=max(0.75, self._coerce_float(getattr(forecast, "consensus_score", 0.75), 0.75)),
+            entry_price=entry,
+            stop_loss=stop,
+            take_profit_1=tp1,
+            take_profit_2=tp2,
+            take_profit_3=tp3,
+            reward_to_risk=rr,
+            bull_arguments=bull_args,
+            bear_arguments=bear_args,
+            why_this_could_fail=f"Break of {stop:.4f} ({sl_mult:.2f}x daily ATR) invalidates {decision} momentum.",
+            committee_verdict_summary=(
+                f"HOLD ({ticker}): Vetoed — {veto_reason}"
+                if veto_reason
+                else f"Committee approves {decision} on {ticker} via Daily-ATR Momentum (R:R 1:{rr})."
+            ),
+            veto_reason=veto_reason,
+        )
+
     def evaluate_candidate(
         self,
         ticker: str,
         macro_brief: MacroBrief,
         forecast: ForecastConsensus,
         force_deterministic: bool = False,
+        history_df: Any = None,
     ) -> TradeProposal:
         """Run Bull vs. Bear committee debate on a candidate ticker surviving Kronos consensus."""
+        if (
+            history_df is not None
+            and len(history_df) >= 1440
+            and bool(getattr(self.strategy_config, "use_momentum_override", False))
+        ):
+            return self._evaluate_momentum_override(ticker, macro_brief, forecast, history_df)
+
         print(f"[03:00 Committee] Debating candidate {ticker} (Kronos consensus: {forecast.consensus_score*100:.1f}% {forecast.consensus_direction})...")
 
         if self.client is not None and not force_deterministic:

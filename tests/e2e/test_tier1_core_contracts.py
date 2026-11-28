@@ -895,7 +895,12 @@ def test_T1_F6_02_next_bar_open_or_limit_entry_no_lookahead(monkeypatch):
     eng_mod = require_module("modules.backtester.dukascopy_engine")
     df = generate_ohlcv_df(n_bars=200, start="2025-01-06T00:00:00Z", base_price=2400.0, drift=0.0, volatility=0.0005, spread=0.30, seed=1)
     # Create an unmistakable open jump on bar index 120 (first forward bar after 120-bar lookback)
-    df.iloc[119, df.columns.get_loc("close")] = 2400.0
+    for col in ("open", "high", "low", "close"):
+        df.iloc[119, df.columns.get_loc(col)] = 2400.0
+    for col in ("bid_open", "bid_high", "bid_low", "bid_close"):
+        df.iloc[119, df.columns.get_loc(col)] = 2399.85
+    for col in ("ask_open", "ask_high", "ask_low", "ask_close"):
+        df.iloc[119, df.columns.get_loc(col)] = 2400.15
     df.iloc[120, df.columns.get_loc("open")] = 2403.5
     df.iloc[120, df.columns.get_loc("bid_open")] = 2403.35
     df.iloc[120, df.columns.get_loc("ask_open")] = 2403.65
@@ -906,6 +911,8 @@ def test_T1_F6_02_next_bar_open_or_limit_entry_no_lookahead(monkeypatch):
     df.iloc[120, df.columns.get_loc("bid_high")] = 2407.85
     df.iloc[120, df.columns.get_loc("ask_high")] = 2408.15
     df.iloc[120, df.columns.get_loc("close")] = 2407.0
+    df.iloc[120, df.columns.get_loc("bid_close")] = 2406.85
+    df.iloc[120, df.columns.get_loc("ask_close")] = 2407.15
     _setup_dukascopy_bid_ask_stub(monkeypatch, df, spread=0.30)
 
     engine = eng_mod.DukascopyBacktestEngine(initial_capital=100000.0, risk_per_trade_pct=0.01)
@@ -919,7 +926,7 @@ def test_T1_F6_02_next_bar_open_or_limit_entry_no_lookahead(monkeypatch):
         fired["done"] = True
         return make_forecast_consensus(
             ticker=ticker, last_close=2400.0, consensus_direction="BULLISH", consensus_score=0.85,
-            suggested_entry=2400.0, suggested_stop_loss=2390.0, suggested_tp1=2435.0,
+            suggested_entry=2400.0, suggested_stop_loss=2390.0, suggested_tp1=2435.0, atr_14=5.0,
         )
 
     _install_deterministic_forecaster_stub(engine, _stub_fc)
@@ -939,7 +946,7 @@ def test_T1_F6_02_next_bar_open_or_limit_entry_no_lookahead(monkeypatch):
 def test_T1_F6_03_unified_sizing_via_risk_manager_size_trade(monkeypatch):
     """T1-F6-03: Backtester delegates sizing directly to `engine.risk_manager.size_trade`."""
     eng_mod = require_module("modules.backtester.dukascopy_engine")
-    df = generate_ohlcv_df(n_bars=250, start="2025-01-06T00:00:00Z", base_price=2400.0, drift=-0.002, volatility=0.002, spread=0.20, seed=3)
+    df = generate_ohlcv_df(n_bars=250, start="2025-01-06T00:00:00Z", base_price=2400.0, drift=0.0005, volatility=0.002, spread=0.20, seed=3)
     _setup_dukascopy_bid_ask_stub(monkeypatch, df, spread=0.20)
 
     engine = eng_mod.DukascopyBacktestEngine(initial_capital=100000.0, risk_per_trade_pct=0.01)
@@ -957,7 +964,7 @@ def test_T1_F6_03_unified_sizing_via_risk_manager_size_trade(monkeypatch):
         c = float(src["close"].iloc[-1])
         return make_forecast_consensus(
             ticker=ticker, last_close=c, consensus_direction="BULLISH", consensus_score=0.85,
-            suggested_entry=c, suggested_stop_loss=c - 10.0, suggested_tp1=c + 20.0,
+            suggested_entry=c, suggested_stop_loss=c - 10.0, suggested_tp1=c + 20.0, atr_14=5.0,
         )
 
     _install_deterministic_forecaster_stub(engine, _stub_fc)
@@ -1154,7 +1161,8 @@ def test_T1_F6_06_thin_cli_routing_backtest_gold_and_events(monkeypatch, tiny_kr
     eng_mod = require_module("modules.backtester.dukascopy_engine")
     gold_mod = require_module("scripts.backtest_gold")
 
-    df = generate_ohlcv_df(n_bars=220, start="2025-01-06T00:00:00Z", base_price=2400.0, drift=0.0005, spread=0.30, seed=19)
+    start_dt = (datetime.now(timezone.utc) - timedelta(hours=220)).replace(minute=0, second=0, microsecond=0)
+    df = generate_ohlcv_df(n_bars=230, start=start_dt, base_price=2400.0, drift=0.0005, spread=0.30, seed=19)
     _setup_dukascopy_bid_ask_stub(monkeypatch, df, spread=0.30)
 
     called = {"run_backtest": 0}

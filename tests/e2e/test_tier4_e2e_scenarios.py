@@ -80,6 +80,7 @@ def test_T4_01_end_to_end_3y_is_vs_frozen_2y_oos_split_and_non_leakage(monkeypat
                 suggested_entry=float((history_df if history_df is not None else df)["close"].iloc[-1]),
                 suggested_stop_loss=float((history_df if history_df is not None else df)["close"].iloc[-1]) - 10.0,
                 suggested_tp1=float((history_df if history_df is not None else df)["close"].iloc[-1]) + 20.0,
+                atr_14=5.0,
             )
         )
         return engine.run_backtest("XAUUSD", start_dt, end_dt, step_bars=24, sample_count=10, pred_len=12)
@@ -190,6 +191,7 @@ def test_T4_03_1000_sim_monte_carlo_plus_2x_cost_stress(monkeypatch):
             suggested_entry=float((history_df if history_df is not None else df)["close"].iloc[-1]),
             suggested_stop_loss=float((history_df if history_df is not None else df)["close"].iloc[-1]) - 8.0,
             suggested_tp1=float((history_df if history_df is not None else df)["close"].iloc[-1]) + 16.0,
+            atr_14=5.0,
         )
     )
     summary = engine.run_backtest(

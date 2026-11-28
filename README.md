@@ -8,11 +8,11 @@ An autonomous overnight quantitative trading and research pipeline combining glo
 
 ```mermaid
 flowchart TD
-    Scout["01:00 World Monitor Scout<br/>Macro Regime & News Catalysts"] --> Forecaster["02:00 Kronos Forecaster<br/>Monte Carlo Candlestick Trajectories"]
-    Forecaster -->|"Consensus >= Gate"| Committee["03:00 TradingAgents Committee<br/>Bull vs. Bear Adversarial Debate"]
-    Forecaster -.->|"Below Consensus Gate"| Cash["No Trade / Capital Preservation"]
-    Committee --> Risk["05:00 Risk Manager<br/>Equity Sizing & R:R Validation"]
-    Risk --> Brief["07:30 Morning Brief<br/>Executive Summary & Blueprints"]
+    Scout["01:00 World Monitor Scout<br/>Macro Regime & News Catalysts"] --> Forecaster["02:00 Kronos Forecaster<br/>Monte Carlo Chaos & Tail-Risk Filter"]
+    Forecaster --> Committee["03:00 TradingAgents Committee<br/>Daily-ATR Momentum + Bull/Bear Debate"]
+    Committee -.->|"Momentum / Chaos Veto"| Cash["No Trade / Capital Preservation"]
+    Committee --> Risk["05:00 Risk Manager<br/>1% Sizing, 1:2.2 R:R & DD Cooldown"]
+    Risk --> Brief["07:30 Morning Brief & Web Ledger<br/>Prediction vs. Reality Snapshot"]
     Brief --> Exec["09:25 Execution Desk<br/>Alpaca Paper Bracket Orders"]
 ```
 
@@ -20,13 +20,36 @@ flowchart TD
 
 | Subsystem | Module | Role |
 | :--- | :--- | :--- |
-| **World Monitor Scout** | [`modules/world_monitor/scout.py`](modules/world_monitor/scout.py) | Aggregates macro headlines via World Monitor SDK, Finnhub, and RSS feeds to classify overnight market regime and geopolitical risk. |
-| **Kronos Forecaster** | [`modules/kronos_engine/forecaster.py`](modules/kronos_engine/forecaster.py) | Runs autoregressive Monte Carlo trajectory sampling with `NeoQuasar/Kronos-base` to compute directional consensus and quantile targets. |
-| **Trading Committee** | [`modules/trading_agents/committee.py`](modules/trading_agents/committee.py) | Conducts Bull vs. Bear deliberation, synthesizes Entry / Stop Loss / TP1–TP3 levels, and documents invalidation conditions. |
-| **Risk & Execution Desk** | [`modules/execution/risk_and_order.py`](modules/execution/risk_and_order.py) | Enforces risk sizing, minimum reward-to-risk thresholds, morning brief generation, and Alpaca Paper bracket order staging. |
-| **Dukascopy Backtester** | [`modules/backtester/dukascopy_engine.py`](modules/backtester/dukascopy_engine.py) | Replays historical institutional candlestick data from Dukascopy across multi-month and multi-year evaluation windows. |
+| **World Monitor Scout** | [`modules/world_monitor/scout.py`](modules/world_monitor/scout.py) | Aggregates macro headlines via World Monitor SDK, Finnhub, and RSS feeds to classify overnight market regime and geopolitical risk (strictly causal in backtesting). |
+| **Kronos Forecaster** | [`modules/kronos_engine/forecaster.py`](modules/kronos_engine/forecaster.py) | Runs KV-cached autoregressive Monte Carlo trajectory sampling with `NeoQuasar/Kronos-base` for chaos/tail-risk filtering and quantile targets. |
+| **Trading Committee** | [`modules/trading_agents/committee.py`](modules/trading_agents/committee.py) | Combines Daily-ATR Momentum (`EMA10d/30d/60d` + 72h momentum) with Bull vs. Bear deliberation, Kronos chaos vetoes, and invalidation levels. |
+| **Risk & Execution Desk** | [`modules/execution/risk_and_order.py`](modules/execution/risk_and_order.py) | Enforces 1% equity risk sizing, leverage/correlation caps, drawdown circuit breaker with cooldown recovery, morning brief generation, and Alpaca Paper bracket orders. |
+| **Dukascopy Backtester** | [`modules/backtester/dukascopy_engine.py`](modules/backtester/dukascopy_engine.py) | Unified parity simulator with dual BID+ASK Dukascopy V1 data, next-bar execution, spread/slippage/commission/swap modeling, and daily MTM metrics. |
+| **Validation Suite** | [`modules/backtester/validation.py`](modules/backtester/validation.py) | Non-overlapping 3Y IS / 2Y OOS split verification, 1,000-sim bootstrap Monte Carlo, 1x–5x cost stress testing, and regime breakdown. |
+| **Live Web Dashboard** | [`web/app.py`](web/app.py) | FastAPI + SQLite Prediction vs. Reality ledger serving real-time overnight calls, historical outcome resolution, and validation telemetry. |
 
-See [`AGENTS.md`](AGENTS.md) for the full agent specification, decision rules, and operational schedule.
+See [`AGENTS.md`](AGENTS.md) for the full agent specification, ablation evidence, decision rules, and operational schedule.
+
+---
+
+## 5-Year Quantitative Validation (XAU/USD)
+
+Evaluated on 5 years of hourly Dukascopy V1 BID+ASK data with realistic spread, slippage, commission, and overnight swap costs (`eval_hour_utc=13`, `max_holding_bars=360`, 1,000-simulation bootstrap Monte Carlo):
+
+| Metric | Kronos-Only (3Y IS) | Kronos-Only (2Y OOS) | **Upgraded Momentum + Kronos (3Y IS)** | **Upgraded Momentum + Kronos (2Y OOS)** |
+| :--- | :---: | :---: | :---: | :---: |
+| **Window** | 2021-11 – 2024-10 | 2024-11 – 2026-11 | 2021-11 – 2024-10 | 2024-11 – 2026-11 |
+| **Trades Executed** | 39 | 42 | 69 | 48 |
+| **Win Rate** | 33.33% | 33.33% | 47.83% | **60.42%** |
+| **Profit Factor** | 0.33 | 0.49 | **1.43** | **2.57** |
+| **Net PnL (\$100k)** | -\$10,369 (-10.37%) | -\$9,781 (-9.78%) | **+\$14,931 (+14.93%)** | **+\$33,009 (+33.01%)** |
+| **Max Drawdown** | 10.58% | 10.36% | 7.08% | **4.94%** |
+| **Daily MTM Sharpe** | -1.38 | — | 0.75 | **1.94** |
+| **MC P(Negative Return)** | — | 97.0% | 8.7% | **0.2%** |
+| **MC 95% Tail DD** | — | 17.9% | 13.44% | **7.87%** |
+
+- **Cost Stress Resilience (2Y OOS XAUUSD)**: Remains profitable at **5.0x transaction costs** (PF **1.76**, Net **+\$19,933**, MaxDD **5.93%**).
+- **Cross-Asset Note**: Applying the same `XAUUSD` momentum parameters out-of-the-box to `USDJPY` produced negative expectancy (IS PF 0.90, OOS PF 0.68); FX pairs require dedicated breakout/trailing-stop calibration rather than shared gold momentum parameters.
 
 ---
 
@@ -40,17 +63,27 @@ See [`AGENTS.md`](AGENTS.md) for the full agent specification, decision rules, a
 ├── modules/
 │   ├── world_monitor/scout.py       # 01:00 Macro & geopolitical scout
 │   ├── kronos_engine/forecaster.py  # 02:00 Kronos foundation model forecaster
-│   ├── trading_agents/committee.py  # 03:00 Bull vs. Bear committee debate
+│   ├── trading_agents/committee.py  # 03:00 Momentum + Bull vs. Bear committee
 │   ├── execution/risk_and_order.py  # 05:00–09:25 Risk sizing, brief & Alpaca orders
-│   └── backtester/dukascopy_engine.py # Historical simulation engine
+│   └── backtester/
+│       ├── data_loader.py           # Dukascopy V1 BID+ASK loader & UTC cache
+│       ├── dukascopy_engine.py      # Unified parity backtester
+│       └── validation.py            # IS/OOS split, Monte Carlo & cost stress
+├── web/
+│   ├── app.py                       # FastAPI Prediction vs. Reality server
+│   ├── ledger.py                    # SQLite snapshot & outcome resolver
+│   └── templates/index.html         # Live dashboard UI
 ├── scripts/
 │   ├── verify_environment.py        # Dependency, model, and API diagnostics
+│   ├── fetch_historical_data.py     # 5-year Dukascopy V1 historical downloader
 │   ├── run_pipeline.py              # Single-pass overnight pipeline runner
 │   ├── schedule_pipeline.py         # Scheduled 24/7 overnight desk runner
+│   ├── run_validation_suite.py      # 5Y IS/OOS + 1,000-sim Monte Carlo CLI
+│   ├── run_dashboard.py             # FastAPI dashboard launcher
 │   ├── backtest_gold.py             # Extended XAU/USD backtest runner
 │   ├── test_dukascopy_backtest.py   # General instrument Dukascopy backtester
 │   └── test_historical_events.py    # Historical volatility event replay
-└── tests/                           # Unit & integration test suite
+└── tests/                           # Unit, parity, dashboard & 4-tier E2E suite
 ```
 
 ---
@@ -98,6 +131,17 @@ Key settings in [`.env.example`](.env.example):
 Maps the automated daily cadence (`01:00` Scout $\to$ `02:00` Forecaster $\to$ `03:00` Committee $\to$ `05:00` Risk $\to$ `07:30` Brief $\to$ `09:25` Staging):
 ```powershell
 .\.venv\Scripts\python.exe scripts/schedule_pipeline.py --run-now
+```
+
+### Run the Live Prediction vs. Reality Dashboard
+```powershell
+.\.venv\Scripts\python.exe scripts/run_dashboard.py --host 127.0.0.1 --port 8000
+```
+Open `http://127.0.0.1:8000` to view live overnight market regime calls, staged blueprints, and resolved Prediction vs. Reality accuracy.
+
+### Run Multi-Year Validation & Monte Carlo Suite
+```powershell
+.\.venv\Scripts\python.exe scripts/run_validation_suite.py --symbol XAUUSD --sample-count 20 --pred-len 12 --n-simulations 1000
 ```
 
 ### Run Dukascopy Backtests

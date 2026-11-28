@@ -25,12 +25,14 @@ data/*.csv
 data/*.csv.gz
 data/*.parquet
 data/*.npy
+data/*.db
 data/historical/
 data/forecast_cache/
 data/morning_brief_*.txt
 data/staged_bracket_orders.json
 data/*backtest*.json
 data/historical_event_*.json
+data/validation_*.json
 *.log
 
 # OS / Agent scratch files

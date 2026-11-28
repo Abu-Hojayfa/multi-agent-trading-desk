@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Multi-Agent Trading Desk — Outlook & Prediction Ledger</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-base: #080d17;
+      --bg-surface: #0d1524;
+      --bg-elevated: #121d30;
+      --border-hairline: #1e2d47;
+      --text-primary: #e6eef8;
+      --text-secondary: #9fb3cf;
+      --text-muted: #7088a8;
+      --accent-teal: #2dd4bf;
+      --accent-amber: #f59e0b;
+      --accent-crimson: #f43f5e;
+      --accent-sky: #38bdf8;
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: radial-gradient(circle at 18% 0%, #101c33 0%, var(--bg-base) 60%);
+      color: var(--text-primary);
+      font-family: "Space Grotesk", sans-serif;
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    .mono { font-family: "IBM Plex Mono", monospace; }
+
+    header {
+      border-bottom: 1px solid var(--border-hairline);
+      padding: 20px 32px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      background: rgba(8, 13, 23, 0.85);
+      backdrop-filter: blur(10px);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .pulse-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent-teal);
+      box-shadow: 0 0 12px var(--accent-teal);
+    }
+
+    .brand h1 {
+      font-size: 1.15rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .brand span {
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+      border-left: 1px solid var(--border-hairline);
+      padding-left: 12px;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .btn {
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      border: 1px solid var(--border-hairline);
+      padding: 8px 14px;
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 0.78rem;
+      cursor: pointer;
+      transition: border-color 180ms var(--ease-out), background 180ms var(--ease-out);
+    }
+
+    .btn:hover {
+      border-color: var(--accent-sky);
+      background: #17253d;
+    }
+
+    main {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 28px 32px 64px;
+    }
+
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      border-top: 1px solid var(--border-hairline);
+      border-bottom: 1px solid var(--border-hairline);
+      margin-bottom: 32px;
+    }
+
+    .kpi-cell {
+      padding: 18px 20px;
+      border-right: 1px solid var(--border-hairline);
+    }
+
+    .kpi-cell:last-child { border-right: none; }
+
+    .kpi-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+
+    .kpi-value {
+      font-size: 1.35rem;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .kpi-sub {
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+      margin-top: 4px;
+    }
+
+    .section-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    .section-header h2 {
+      font-size: 1rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .section-header span {
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 32px;
+      margin-bottom: 36px;
+    }
+
+    @media (max-width: 960px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+    }
+
+    th {
+      text-align: left;
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    td {
+      padding: 11px 12px;
+      border-bottom: 1px solid rgba(30, 45, 71, 0.55);
+      color: var(--text-primary);
+      vertical-align: top;
+    }
+
+    tr:hover td {
+      background: rgba(18, 29, 48, 0.6);
+    }
+
+    .tag {
+      display: inline-block;
+      padding: 2px 8px;
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 0.72rem;
+      font-weight: 500;
+      border: 1px solid transparent;
+    }
+
+    .tag-bull { color: #5eead4; background: rgba(45, 212, 191, 0.1); border-color: rgba(45, 212, 191, 0.3); }
+    .tag-bear { color: #fda4af; background: rgba(244, 63, 94, 0.1); border-color: rgba(244, 63, 94, 0.3); }
+    .tag-neutral { color: #fcd34d; background: rgba(245, 158, 11, 0.1); border-color: rgba(245, 158, 11, 0.3); }
+
+    .brief-box {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      padding: 16px 18px;
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+      white-space: pre-wrap;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .tab-btn {
+      background: transparent;
+      border: 1px solid var(--border-hairline);
+      color: var(--text-secondary);
+      padding: 5px 12px;
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 0.75rem;
+      cursor: pointer;
+      transition: all 180ms var(--ease-out);
+    }
+
+    .tab-btn.active {
+      border-color: var(--accent-teal);
+      color: var(--text-primary);
+      background: rgba(45, 212, 191, 0.08);
+    }
+
+    .empty-state {
+      color: var(--text-secondary);
+      padding: 20px 0;
+      font-size: 0.85rem;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="pulse-dot"></div>
+      <h1>Multi-Agent Trading Desk</h1>
+      <span class="mono" id="paper-badge">PAPER DESK · KRONOS + SCOUT + COMMITTEE</span>
+    </div>
+    <div class="header-actions">
+      <button class="btn" onclick="resolvePending()">Resolve Matured Predictions</button>
+      <button class="btn" onclick="loadAll()">Refresh</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="kpi-strip">
+      <div class="kpi-cell">
+        <div class="kpi-label">Macro Regime</div>
+        <div class="kpi-value" id="kpi-regime">—</div>
+        <div class="kpi-sub mono" id="kpi-risk">Risk Score: —</div>
+      </div>
+      <div class="kpi-cell">
+        <div class="kpi-label">Consensus Gate / Risk</div>
+        <div class="kpi-value mono" id="kpi-gates">—</div>
+        <div class="kpi-sub mono" id="kpi-rr">Min R:R —</div>
+      </div>
+      <div class="kpi-cell">
+        <div class="kpi-label">OOS Benchmark (2Y)</div>
+        <div class="kpi-value mono" id="kpi-oos-pf">—</div>
+        <div class="kpi-sub mono" id="kpi-oos-sub">Awaiting validation JSON</div>
+      </div>
+      <div class="kpi-cell">
+        <div class="kpi-label">Monte Carlo 95% Tail DD</div>
+        <div class="kpi-value mono" id="kpi-mc-dd">—</div>
+        <div class="kpi-sub mono" id="kpi-mc-pneg">P(Neg Return): —</div>
+      </div>
+      <div class="kpi-cell">
+        <div class="kpi-label">Live Prediction Hit Rate</div>
+        <div class="kpi-value mono" id="kpi-live-wr">—</div>
+        <div class="kpi-sub mono" id="kpi-live-count">Logged: 0</div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div>
+        <div class="section-header">
+          <h2>Latest Staged Setups & Market Bias</h2>
+          <span class="mono" id="orders-count">0 staged</span>
+        </div>
+        <div id="orders-container">
+          <p class="empty-state">Loading staged setups...</p>
+        </div>
+      </div>
+      <div>
+        <div class="section-header">
+          <h2>07:30 Morning Brief</h2>
+          <span class="mono" id="brief-name">—</span>
+        </div>
+        <div class="brief-box" id="brief-text">Loading morning brief...</div>
+      </div>
+    </section>
+
+    <section style="margin-bottom: 36px;">
+      <div class="section-header">
+        <h2>Prediction vs. Reality Ledger</h2>
+        <span class="mono">Predicted Direction & Targets vs. Resolved Market Outcome</span>
+      </div>
+      <div class="tabs">
+        <button class="tab-btn active" onclick="setFilter('ALL', this)">All</button>
+        <button class="tab-btn" onclick="setFilter('RESOLVED', this)">Resolved Only</button>
+        <button class="tab-btn" onclick="setFilter('STAGED', this)">Open / Staged</button>
+      </div>
+      <div id="predictions-container">
+        <p class="empty-state">Loading prediction ledger...</p>
+      </div>
+    </section>
+
+    <section id="validation-section" style="display:none;">
+      <div class="section-header">
+        <h2>Multi-Year Backtest, Forward Test & Monte Carlo Summary</h2>
+        <span class="mono" id="val-symbol">XAUUSD</span>
+      </div>
+      <div id="validation-container"></div>
+    </section>
+  </main>
+
+  <script>
+    let allPredictions = [];
+    let currentFilter = 'ALL';
+
+    function fmtNum(v, d = 2) {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
+      return Number(v).toFixed(d);
+    }
+
+    function dirTag(dir) {
+      const u = String(dir || '').toUpperCase();
+      if (u === 'BULLISH' || u === 'BUY') return `<span class="tag tag-bull">${u}</span>`;
+      if (u === 'BEARISH' || u === 'SELL') return `<span class="tag tag-bear">${u}</span>`;
+      return `<span class="tag tag-neutral">${u || 'NEUTRAL'}</span>`;
+    }
+
+    function setFilter(f, btn) {
+      currentFilter = f;
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      renderPredictions();
+    }
+
+    function renderPredictions() {
+      const container = document.getElementById('predictions-container');
+      const rows = allPredictions.filter(r => {
+        if (currentFilter === 'ALL') return true;
+        return r.status === currentFilter;
+      });
+      if (!rows.length) {
+        container.innerHTML = `<p class="empty-state">No logged predictions yet for this filter. Run <code>scripts/run_pipeline.py</code> to record live overnight forecasts.</p>`;
+        return;
+      }
+      let html = `<table><thead><tr>
+        <th>Timestamp (UTC)</th><th>Ticker</th><th>Kronos Bias</th><th>Consensus</th>
+        <th>Decision</th><th>Entry / SL / TP1</th><th>Actual Outcome</th><th>Realized %</th>
+      </tr></thead><tbody>`;
+      for (const r of rows) {
+        const levels = `${fmtNum(r.entry_price, 2)} / ${fmtNum(r.stop_loss, 2)} / ${fmtNum(r.tp1, 2)}`;
+        const actual = r.actual_outcome ? `${r.actual_outcome} @ ${fmtNum(r.actual_exit_price, 2)}` : r.status;
+        const pnl = r.realized_pnl !== null && r.realized_pnl !== undefined ? `${Number(r.realized_pnl) >= 0 ? '+' : ''}${fmtNum(r.realized_pnl, 2)}%` : '—';
+        html += `<tr>
+          <td class="mono">${String(r.timestamp_utc || '').slice(0, 16).replace('T', ' ')}</td>
+          <td class="mono">${r.ticker}</td>
+          <td>${dirTag(r.predicted_direction)}</td>
+          <td class="mono">${fmtNum((r.consensus_score || 0) * 100, 1)}%</td>
+          <td>${dirTag(r.decision)}</td>
+          <td class="mono">${levels}</td>
+          <td class="mono">${actual}</td>
+          <td class="mono">${pnl}</td>
+        </tr>`;
+      }
+      html += '</tbody></table>';
+      container.innerHTML = html;
+    }
+
+    async function resolvePending() {
+      await fetch('/api/resolve', { method: 'POST' });
+      await loadAll();
+    }
+
+    async function loadAll() {
+      const [ovRes, prRes, valRes] = await Promise.all([
+        fetch('/api/overview').then(r => r.json()),
+        fetch('/api/predictions').then(r => r.json()),
+        fetch('/api/validation').then(r => r.json()),
+      ]);
+
+      const run = ovRes.latest_run;
+      document.getElementById('kpi-regime').textContent = run ? run.market_regime : 'Neutral';
+      document.getElementById('kpi-risk').textContent = `Risk Score: ${run ? fmtNum(run.geopolitical_risk_score, 2) : '—'}`;
+      document.getElementById('kpi-gates').textContent = `${fmtNum((ovRes.consensus_gate || 0.7) * 100, 0)}% / ${fmtNum((ovRes.risk_per_trade_pct || 0.01) * 100, 1)}%`;
+      document.getElementById('kpi-rr').textContent = `Min R:R 1:${fmtNum(ovRes.min_reward_to_risk || 2.0, 1)}`;
+      document.getElementById('kpi-live-wr').textContent = ovRes.live_stats.resolved_win_rate_pct !== null ? `${ovRes.live_stats.resolved_win_rate_pct}%` : 'Pending';
+      document.getElementById('kpi-live-count').textContent = `Logged: ${ovRes.live_stats.total_logged} (${ovRes.live_stats.resolved_count} resolved)`;
+
+      document.getElementById('brief-name').textContent = ovRes.latest_brief_file || 'No brief yet';
+      document.getElementById('brief-text').textContent = ovRes.latest_brief_text || 'Run scripts/run_pipeline.py to generate a morning brief.';
+
+      const orders = ovRes.staged_orders || [];
+      document.getElementById('orders-count').textContent = `${orders.length} staged`;
+      const ordersEl = document.getElementById('orders-container');
+      if (!orders.length) {
+        ordersEl.innerHTML = '<p class="empty-state">No staged setups in the latest brief (Cash is a Position).</p>';
+      } else {
+        let oHtml = `<table><thead><tr><th>Ticker</th><th>Action</th><th>Qty</th><th>Entry / SL / TP1</th><th>Status</th><th>Risk Note</th></tr></thead><tbody>`;
+        for (const o of orders) {
+          oHtml += `<tr>
+            <td class="mono">${o.ticker}</td>
+            <td>${dirTag(o.action)}</td>
+            <td class="mono">${fmtNum(o.quantity, 2)}</td>
+            <td class="mono">${fmtNum(o.entry_price, 2)} / ${fmtNum(o.stop_loss, 2)} / ${fmtNum(o.take_profit_1, 2)}</td>
+            <td class="mono">${o.status || 'STAGED'}</td>
+            <td style="color:var(--text-secondary);font-size:0.78rem;">${o.why_this_could_fail || '—'}</td>
+          </tr>`;
+        }
+        oHtml += '</tbody></table>';
+        ordersEl.innerHTML = oHtml;
+      }
+
+      allPredictions = prRes.predictions || [];
+      renderPredictions();
+
+      if (valRes.available && valRes.validation) {
+        const v = valRes.validation;
+        document.getElementById('validation-section').style.display = 'block';
+        document.getElementById('val-symbol').textContent = `${v.symbol} (${v.fast_mode ? 'Fast' : 'Full Multi-Year'})`;
+        const oos = v.out_of_sample || {};
+        const isUp = v.in_sample || {};
+        const mc = (v.monte_carlo && v.monte_carlo.out_of_sample) ? v.monte_carlo.out_of_sample : (v.monte_carlo || {});
+        document.getElementById('kpi-oos-pf').textContent = `PF ${fmtNum(oos.profit_factor, 2)} · SR ${fmtNum(oos.sharpe_ratio, 2)}`;
+        document.getElementById('kpi-oos-sub').textContent = `${oos.trades_executed || 0} trades · Net $${fmtNum(oos.total_pnl_dollars, 0)}`;
+        document.getElementById('kpi-mc-dd').textContent = `${fmtNum(mc.dd_95_pct, 2)}%`;
+        document.getElementById('kpi-mc-pneg').textContent = `P(Neg): ${fmtNum((mc.prob_negative_return || 0) * 100, 1)}% (${mc.n_simulations || 0} sims)`;
+
+        document.getElementById('validation-container').innerHTML = `<table>
+          <thead><tr><th>Window</th><th>Period</th><th>Trades</th><th>Win Rate</th><th>Profit Factor</th><th>Sharpe</th><th>Max DD</th><th>Net PnL</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">3Y In-Sample (Upgraded)</td><td class="mono">${isUp.start_date || ''} → ${isUp.end_date || ''}</td><td class="mono">${isUp.trades_executed || 0}</td><td class="mono">${fmtNum(isUp.win_rate_pct, 2)}%</td><td class="mono">${fmtNum(isUp.profit_factor, 2)}</td><td class="mono">${fmtNum(isUp.sharpe_ratio, 2)}</td><td class="mono">${fmtNum(isUp.max_drawdown_pct, 2)}%</td><td class="mono">$${fmtNum(isUp.total_pnl_dollars, 2)}</td></tr>
+            <tr><td class="mono">2Y Frozen OOS (Upgraded)</td><td class="mono">${oos.start_date || ''} → ${oos.end_date || ''}</td><td class="mono">${oos.trades_executed || 0}</td><td class="mono">${fmtNum(oos.win_rate_pct, 2)}%</td><td class="mono">${fmtNum(oos.profit_factor, 2)}</td><td class="mono">${fmtNum(oos.sharpe_ratio, 2)}</td><td class="mono">${fmtNum(oos.max_drawdown_pct, 2)}%</td><td class="mono">$${fmtNum(oos.total_pnl_dollars, 2)}</td></tr>
+          </tbody>
+        </table>`;
+      }
+    }
+
+    loadAll();
+  </script>
+</body>
+</html>

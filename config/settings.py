@@ -5,7 +5,7 @@ Global configuration loader for the Multi-Agent Quantitative Overnight Pipeline.
 import os
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from dotenv import load_dotenv
 
 # Load .env file from project root
@@ -94,8 +94,17 @@ class KronosConfig:
         default_factory=lambda: _env_path("KRONOS_FORECAST_CACHE_DIR", BASE_DIR / "data" / "forecast_cache")
     )
     min_atr_stop_mult: float = field(default_factory=lambda: _env_float("MIN_ATR_STOP_MULT", 1.0))
+    max_stop_atr_mult: float = field(default_factory=lambda: _env_float("MAX_STOP_ATR_MULT", 3.0))
     min_path_snr: float = field(default_factory=lambda: _env_float("MIN_PATH_SNR", 0.15))
     min_net_expected_return_pct: float = field(default_factory=lambda: _env_float("MIN_NET_EXPECTED_RETURN_PCT", 0.05))
+    seed: Optional[int] = field(
+        default_factory=lambda: _env_int("KRONOS_SEED", 42) if _env_opt_str("KRONOS_SEED") is not None else None
+    )
+    skip_maintenance_hours: Tuple[int, ...] = (21,)
+    skip_weekends: bool = True
+    use_atr_stop_bounds: bool = field(default_factory=lambda: _env_bool("KRONOS_USE_ATR_STOP_BOUNDS", True))
+    estimated_slippage_bps: float = field(default_factory=lambda: _env_float("BACKTEST_SLIPPAGE_BPS", 1.0))
+    estimated_commission_bps: float = field(default_factory=lambda: _env_float("BACKTEST_COMMISSION_BPS", 0.0))
 
     @property
     def cache_dir(self) -> Path:
@@ -173,6 +182,37 @@ class BacktestCostConfig:
 
 
 @dataclass
+class BacktestConfig:
+    eval_hour_utc: int = field(default_factory=lambda: _env_int("BACKTEST_EVAL_HOUR_UTC", 13))
+    entry_mode: str = field(default_factory=lambda: _env_str("BACKTEST_ENTRY_MODE", "next_bar_open").lower())
+    step_bars: int = field(default_factory=lambda: _env_int("BACKTEST_STEP_BARS", 24))
+    max_holding_bars: Optional[int] = field(default_factory=lambda: _env_int("BACKTEST_MAX_HOLDING_BARS", 360))
+    allow_overlapping_positions: bool = field(
+        default_factory=lambda: _env_bool("BACKTEST_ALLOW_OVERLAPPING", False)
+    )
+    circuit_breaker_cooldown_bars: int = field(
+        default_factory=lambda: _env_int("BACKTEST_CB_COOLDOWN_BARS", 168)
+    )
+    recovery_risk_mult: float = field(default_factory=lambda: _env_float("BACKTEST_RECOVERY_RISK_MULT", 0.5))
+    is_start_utc: str = "2021-11-01T00:00:00Z"
+    is_end_utc: str = "2024-10-31T23:59:59Z"
+    oos_start_utc: str = "2024-11-01T00:00:00Z"
+    oos_end_utc: str = "2026-11-25T23:59:59Z"
+    monte_carlo_sims: int = field(default_factory=lambda: _env_int("BACKTEST_MONTE_CARLO_SIMS", 1000))
+
+
+@dataclass
+class StrategyConfig:
+    use_momentum_override: bool = field(default_factory=lambda: _env_bool("STRATEGY_USE_MOMENTUM_OVERRIDE", True))
+    momentum_lookback_bars: int = field(default_factory=lambda: _env_int("STRATEGY_MOMENTUM_LOOKBACK_BARS", 72))
+    momentum_min_return_pct: float = field(default_factory=lambda: _env_float("STRATEGY_MOMENTUM_MIN_RETURN_PCT", 0.008))
+    daily_atr_sl_mult: float = field(default_factory=lambda: _env_float("STRATEGY_DAILY_ATR_SL_MULT", 1.5))
+    momentum_rr_target: float = field(default_factory=lambda: _env_float("STRATEGY_MOMENTUM_RR_TARGET", 2.2))
+    kronos_chaos_atr_mult: float = field(default_factory=lambda: _env_float("STRATEGY_KRONOS_CHAOS_ATR_MULT", 4.0))
+    kronos_contrary_veto_pct: float = field(default_factory=lambda: _env_float("STRATEGY_KRONOS_CONTRARY_VETO_PCT", 0.95))
+
+
+@dataclass
 class PipelineConfig:
     base_dir: Path = BASE_DIR
     data_dir: Path = BASE_DIR / "data"
@@ -182,6 +222,8 @@ class PipelineConfig:
     risk: RiskConfig = field(default_factory=RiskConfig)
     alpaca: AlpacaConfig = field(default_factory=AlpacaConfig)
     backtest: BacktestCostConfig = field(default_factory=BacktestCostConfig)
+    backtest_sim: BacktestConfig = field(default_factory=BacktestConfig)
+    strategy: StrategyConfig = field(default_factory=StrategyConfig)
     default_tickers: List[str] = field(
         default_factory=lambda: ["EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "SPY", "QQQ", "NVDA", "BTCUSD"]
     )

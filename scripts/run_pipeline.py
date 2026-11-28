@@ -1,18 +1,25 @@
 """
 End-to-End Runner for the Quantitative Overnight Trading Pipeline.
-Orchestrates:
-  01:00 Scout (World Monitor)
-  02:00 Forecaster (Kronos Foundation Model 100 Paths)
-  03:00 Committee (TradingAgents Bull vs Bear Debate)
-  05:00 Risk Manager (1% Equity Sizing & R:R Validation)
-  07:30 Morning Brief (Delivery)
-  09:25 Order Staging (Alpaca Paper Bracket Orders)
+Shares exact signal, committee, and risk logic with DukascopyBacktestEngine:
+  01:00 UTC - Scout (World Monitor macro regime & ticker selection)
+  02:00 UTC - Forecaster (Kronos Foundation Model Monte Carlo paths)
+  03:00 UTC - Committee (Bull vs Bear debate + quantitative/macro HOLD vetoes)
+  05:00 UTC - Risk Manager (1% equity sizing, R:R >= 2.0, leverage/correlation/DD guards)
+  07:30 UTC - Morning Brief delivery
+  09:25 EST/EDT (13:25/14:25 UTC) - Bracket order staging on Alpaca Paper / local dry-run
 """
 
-import sys
+from __future__ import annotations
+
 import argparse
+import inspect
+import math
+import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
+
+import numpy as np
 import pandas as pd
 import yfinance as yf
 
@@ -24,162 +31,448 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
 from config.settings import get_config
-from modules.world_monitor.scout import WorldMonitorScout
+import modules.backtester.data_loader as data_loader
+from modules.execution.risk_and_order import RiskAndOrderManager
 from modules.kronos_engine.forecaster import KronosPathForecaster
 from modules.trading_agents.committee import TradingCommittee
-from modules.execution.risk_and_order import RiskAndOrderManager
+from modules.world_monitor.scout import WorldMonitorScout
+
+_DUKASCOPY_LIVE_TICKERS = {"EURUSD", "GBPUSD", "USDJPY", "XAUUSD"}
 
 
-def fetch_recent_market_data(ticker: str, lookback_bars: int = 200) -> pd.DataFrame:
-    """Fetch recent historical candlestick data using Dukascopy for FX or yfinance for equities/crypto."""
-    import dukascopy_python
-    from dukascopy_python import TimeUnit, OfferSide, to_dataframe
+def _validate_live_ohlcv(df: pd.DataFrame, ticker: str) -> pd.DataFrame:
+    """Validate and normalize live OHLCV bars to ascending UTC DatetimeIndex with finite positive OHLC."""
+    if df is None or df.empty:
+        raise ValueError(f"Empty OHLCV dataframe for {ticker}")
 
-    # Check if FX or Commodity on Dukascopy
-    dukas_map = {
-        "EURUSD": "EUR-USD",
-        "GBPUSD": "GBP-USD",
-        "USDJPY": "USD-JPY",
-        "XAUUSD": "XAU-USD",
-    }
+    out = df.copy()
+    if isinstance(out.columns, pd.MultiIndex):
+        out.columns = [str(col[0] or col[1]).lower().strip() for col in out.columns]
+    else:
+        out.columns = [str(col).lower().strip() for col in out.columns]
 
-    if ticker.upper() in dukas_map:
-        try:
-            end = datetime.utcnow()
-            start = end - timedelta(days=20)
-            candles = dukascopy_python.fetch_candles(
-                instrument=dukas_map[ticker.upper()],
-                interval=1,
-                time_unit=TimeUnit.HOUR,
-                offer_side=OfferSide.BID,
-                start=start,
-                end=end
-            )
-            df = to_dataframe(candles)
-            if not df.empty:
-                df = df.reset_index()
-                if 'timestamp' in df.columns:
-                    df.rename(columns={'timestamp': 'timestamps'}, inplace=True)
-                return df
-        except Exception as e:
-            print(f"[Pipeline] Dukascopy live fetch notice ({e}). Falling back to yfinance.")
+    if isinstance(out.index, pd.DatetimeIndex):
+        idx = out.index
+        idx = idx.tz_localize("UTC") if idx.tzinfo is None else idx.tz_convert("UTC")
+        out.index = idx
+    else:
+        ts_col = "timestamps" if "timestamps" in out.columns else ("timestamp" if "timestamp" in out.columns else ("datetime" if "datetime" in out.columns else ("date" if "date" in out.columns else None)))
+        if ts_col is None:
+            raise ValueError(f"Missing timestamp column/index for {ticker}")
+        out.index = pd.DatetimeIndex(pd.to_datetime(out[ts_col], utc=True))
 
-    # yfinance fallback
-    yf_symbol = ticker
-    if ticker.upper() == "EURUSD":
+    out = out.sort_index()
+    out = out[~out.index.duplicated(keep="last")]
+
+    for col in ("open", "high", "low", "close"):
+        if col not in out.columns:
+            raise ValueError(f"Missing required OHLC column '{col}' for {ticker}")
+        out[col] = pd.to_numeric(out[col], errors="coerce").astype(np.float64)
+
+    out = out.dropna(subset=["open", "high", "low", "close"])
+    if out.empty:
+        raise ValueError(f"All OHLC rows contained NaN for {ticker}")
+
+    ohlc = out[["open", "high", "low", "close"]].to_numpy(dtype=np.float64)
+    if not np.isfinite(ohlc).all() or (ohlc <= 0.0).any():
+        raise ValueError(f"Non-finite or non-positive OHLC prices detected for {ticker}")
+
+    if "volume" not in out.columns:
+        out["volume"] = 1000.0
+    else:
+        out["volume"] = pd.to_numeric(out["volume"], errors="coerce").fillna(0.0).astype(np.float64)
+
+    out["timestamps"] = out.index
+    return out
+
+
+def fetch_recent_market_data(ticker: str, lookback_bars: Optional[int] = None) -> pd.DataFrame:
+    """
+    Fetch recent historical candlestick data using Dukascopy V1 (dual-side BID+ASK)
+    for FX/Gold or yfinance for equities/crypto. Raises RuntimeError/ValueError on failure
+    (zero synthetic fallback).
+    """
+    cfg = get_config()
+    eff_lookback = int(lookback_bars if lookback_bars is not None else cfg.kronos.lookback_bars)
+    sym_upper = str(ticker).upper().strip()
+
+    dukas_err: Optional[Exception] = None
+    if sym_upper in _DUKASCOPY_LIVE_TICKERS:
+        end_utc = datetime.now(timezone.utc)
+        lookback_days = max(35, int(math.ceil(eff_lookback / 12.0)) + 10)
+        start_utc = end_utc - timedelta(days=lookback_days)
+        chunk_days = max(45, lookback_days)
+
+        for dual_side in (True, False):
+            try:
+                df = data_loader.fetch_dukascopy_v1_chunked(
+                    symbol=sym_upper,
+                    start_utc=start_utc,
+                    end_utc=end_utc,
+                    timeframe="1h",
+                    dual_side=dual_side,
+                    chunk_days=chunk_days,
+                    sleep_sec=0.0,
+                    max_attempts=1,
+                )
+                return _validate_live_ohlcv(df, sym_upper)
+            except Exception as exc:
+                dukas_err = exc
+        print(f"[Pipeline] Dukascopy V1 live fetch notice for {sym_upper} ({dukas_err}). Falling back to yfinance.")
+
+    yf_symbol = sym_upper
+    if sym_upper == "EURUSD":
         yf_symbol = "EURUSD=X"
-    elif ticker.upper() == "GBPUSD":
+    elif sym_upper == "GBPUSD":
         yf_symbol = "GBPUSD=X"
-    elif ticker.upper() == "USDJPY":
+    elif sym_upper == "USDJPY":
         yf_symbol = "JPY=X"
-    elif ticker.upper() == "XAUUSD":
+    elif sym_upper == "XAUUSD":
         yf_symbol = "GC=F"
-    elif ticker.upper() == "BTCUSD":
+    elif sym_upper == "BTCUSD":
         yf_symbol = "BTC-USD"
 
-    yf_df = yf.download(yf_symbol, period="1mo", interval="1h", progress=False)
-    if yf_df.empty:
-        raise ValueError(f"Could not retrieve candlestick data for {ticker}")
+    period = "3mo" if eff_lookback > 250 else "1mo"
+    try:
+        yf_df = yf.download(yf_symbol, period=period, interval="1h", progress=False)
+    except Exception as exc:
+        raise RuntimeError(f"Could not retrieve candlestick data for {ticker}: {exc}") from exc
 
-    yf_df = yf_df.reset_index()
-    # Flatten MultiIndex columns if present
-    if isinstance(yf_df.columns, pd.MultiIndex):
-        yf_df.columns = [col[0].lower() if col[0] else col[1].lower() for col in yf_df.columns]
-    else:
-        yf_df.columns = [col.lower() for col in yf_df.columns]
+    if yf_df is None or yf_df.empty:
+        raise RuntimeError(f"Could not retrieve candlestick data for {ticker} (empty yfinance response)")
 
-    if 'datetime' in yf_df.columns:
-        yf_df.rename(columns={'datetime': 'timestamps'}, inplace=True)
-    elif 'date' in yf_df.columns:
-        yf_df.rename(columns={'date': 'timestamps'}, inplace=True)
-
-    return yf_df
+    return _validate_live_ohlcv(yf_df, sym_upper)
 
 
-def run_overnight_pipeline(tickers: list = None, sample_count: int = 50, pred_len: int = 12):
+def _fetch_yf_latest_price(symbol: str) -> Optional[float]:
+    """Fetch latest finite positive close price for a ticker/ETF proxy via yfinance."""
+    for interval in ("1h", "1d"):
+        try:
+            df = yf.download(symbol, period="5d", interval=interval, progress=False)
+        except Exception:
+            df = None
+        if df is None or df.empty:
+            continue
+        work = df.copy()
+        if isinstance(work.columns, pd.MultiIndex):
+            work.columns = [str(c[0] or c[1]).lower().strip() for c in work.columns]
+        else:
+            work.columns = [str(c).lower().strip() for c in work.columns]
+        if "close" not in work.columns:
+            continue
+        closes = pd.to_numeric(work["close"], errors="coerce").dropna()
+        closes = closes[np.isfinite(closes) & (closes > 0.0)]
+        if not closes.empty:
+            return float(closes.iloc[-1])
+    return None
+
+
+def _fetch_alpaca_latest_price(alpaca_client: Any, symbol: str) -> Optional[float]:
+    """Best-effort live quote/trade price from Alpaca client when connected."""
+    if alpaca_client is None:
+        return None
+    for method_name in ("get_latest_trade", "get_latest_quote"):
+        fn = getattr(alpaca_client, method_name, None)
+        if callable(fn):
+            try:
+                res = fn(symbol)
+                for attr in ("price", "ask_price", "bid_price", "close"):
+                    val = getattr(res, attr, None)
+                    if val is not None and math.isfinite(float(val)) and float(val) > 0.0:
+                        return float(val)
+            except Exception:
+                pass
+    return None
+
+
+def _resolve_live_account_state(risk_manager: RiskAndOrderManager, default_equity: float) -> tuple[float, List[Dict[str, Any]], float]:
+    """Query live equity, open positions, and drawdown from Alpaca when connected."""
+    equity = float(default_equity)
+    open_positions: List[Dict[str, Any]] = []
+    drawdown_pct = 0.0
+
+    client = getattr(risk_manager, "alpaca_client", None)
+    if client is None:
+        return equity, open_positions, drawdown_pct
+
+    try:
+        acct = client.get_account()
+        acct_eq = getattr(acct, "equity", None)
+        if acct_eq is not None and math.isfinite(float(acct_eq)) and float(acct_eq) > 0.0:
+            equity = float(acct_eq)
+        last_eq = getattr(acct, "last_equity", None)
+        if last_eq is not None and math.isfinite(float(last_eq)) and float(last_eq) > equity:
+            drawdown_pct = max(0.0, (float(last_eq) - equity) / float(last_eq))
+    except Exception as exc:
+        print(f"[05:00 Risk Manager] Live account equity lookup notice ({exc}); using configured equity.")
+
+    try:
+        positions = client.get_all_positions() or []
+        for pos in positions:
+            sym = str(getattr(pos, "symbol", "") or "").upper().strip()
+            qty_raw = getattr(pos, "qty", 0.0)
+            entry_raw = getattr(pos, "avg_entry_price", getattr(pos, "current_price", 0.0))
+            side_raw = str(getattr(pos, "side", "long") or "long").lower().strip()
+            if not sym:
+                continue
+            open_positions.append(
+                {
+                    "ticker": sym,
+                    "symbol": sym,
+                    "qty": abs(float(qty_raw)),
+                    "entry_price": float(entry_raw),
+                    "action": "BUY" if side_raw in ("long", "buy") else "SELL",
+                }
+            )
+    except Exception as exc:
+        print(f"[05:00 Risk Manager] Live positions lookup notice ({exc}).")
+
+    return equity, open_positions, drawdown_pct
+
+
+def run_overnight_pipeline(
+    tickers: Optional[List[str]] = None,
+    sample_count: Optional[int] = None,
+    pred_len: Optional[int] = None,
+    dry_run: bool = False,
+    deterministic: Optional[bool] = None,
+    seed: Optional[int] = 42,
+) -> Dict[str, Any]:
+    cfg = get_config()
+    eff_sample_count = int(sample_count if sample_count is not None else cfg.kronos.sample_count)
+    eff_pred_len = int(pred_len if pred_len is not None else cfg.kronos.pred_len)
+    eff_lookback = int(cfg.kronos.lookback_bars)
+    eff_deterministic = bool(deterministic) if deterministic is not None else False
+    eff_seed = seed if seed is not None else getattr(cfg.kronos, "seed", None)
+
+    now_utc = datetime.now(timezone.utc)
     print("\n" + "=" * 70, flush=True)
-    print("🌙 STARTING OVERNIGHT QUANTITATIVE PIPELINE", flush=True)
-    print(f"Timestamp: {datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S UTC')}", flush=True)
+    print("STARTING OVERNIGHT QUANTITATIVE PIPELINE", flush=True)
+    print(f"Timestamp: {now_utc.strftime('%Y-%m-%d %H:%M:%S UTC')} | Mode: {'DRY-RUN' if dry_run else 'LIVE/PAPER'}", flush=True)
     print("=" * 70, flush=True)
 
-    cfg = get_config()
-    watchlist = tickers or cfg.default_tickers
+    watchlist = list(tickers) if tickers is not None else list(cfg.default_tickers)
 
-    # 1. 01:00 Scout: World Monitor
+    # 1. 01:00 UTC Scout: World Monitor
     scout = WorldMonitorScout()
-    macro_brief = scout.run_scout(watchlist=watchlist)
+    scout_params = inspect.signature(scout.run_scout).parameters
+    if "tickers" in scout_params:
+        macro_brief = scout.run_scout(tickers=watchlist)
+    else:
+        macro_brief = scout.run_scout(watchlist=watchlist)
 
     print("\n[01:00 Scout Results]", flush=True)
     print(f"Market Regime:        {macro_brief.market_regime}", flush=True)
     print(f"Geopolitical Risk:    {macro_brief.geopolitical_risk_score:.2f}", flush=True)
     print(f"Flagged Tickers:      {', '.join(macro_brief.flagged_tickers)}", flush=True)
 
-    # 2. 02:00 Forecaster: Kronos Base Multi-Path Sampling
+    # 2. 02:00 UTC Forecaster: Kronos Base Multi-Path Sampling
     forecaster = KronosPathForecaster()
+    all_forecasts = []
     surviving_candidates = []
+    processed_tickers: List[str] = []
 
-    print(f"\n[02:00 Forecaster: Running Kronos {sample_count} Monte Carlo Paths per Ticker (Horizon: {pred_len} bars)]", flush=True)
+    print(
+        f"\n[02:00 Forecaster: Running Kronos {eff_sample_count} Monte Carlo Paths per Ticker "
+        f"(Horizon: {eff_pred_len} bars, Lookback: {eff_lookback})]",
+        flush=True,
+    )
     for ticker in macro_brief.flagged_tickers:
         try:
-            df = fetch_recent_market_data(ticker)
-            print(f"  --> Sampling {sample_count} paths for {ticker} (Last close: {df['close'].iloc[-1]:.4f})...", flush=True)
+            df = fetch_recent_market_data(ticker, lookback_bars=eff_lookback)
+            processed_tickers.append(ticker)
+            print(
+                f"  --> Sampling {eff_sample_count} paths for {ticker} "
+                f"(Bars: {len(df)}, Last close: {df['close'].iloc[-1]:.4f})...",
+                flush=True,
+            )
             forecast = forecaster.run_100_paths(
                 ticker=ticker,
-                df=df,
-                sample_count=sample_count,
-                pred_len=pred_len
+                history_df=df,
+                sample_count=eff_sample_count,
+                pred_len=eff_pred_len,
+                seed=eff_seed,
+                use_cache=False,
             )
 
-            status = "PASSED (Consensus >= 70%)" if forecast.passes_filter else "FILTERED (Chop/Uncertain)"
-            print(f"      {ticker}: {forecast.consensus_score*100:.1f}% {forecast.consensus_direction} ({forecast.bullish_paths} bull / {forecast.bearish_paths} bear) -> {status}")
+            bull_n = getattr(forecast, "bullish_count", getattr(forecast, "bullish_paths", 0))
+            bear_n = getattr(forecast, "bearish_count", getattr(forecast, "bearish_paths", 0))
+            status = (
+                f"PASSED (Consensus >= {cfg.kronos.min_consensus_pct*100:.0f}%)"
+                if forecast.passes_filter
+                else "FILTERED (Chop/SNR/Cost)"
+            )
+            print(
+                f"      {ticker}: {forecast.consensus_score*100:.1f}% {forecast.consensus_direction} "
+                f"({bull_n} bull / {bear_n} bear, SNR={forecast.path_snr:.2f}, "
+                f"NetE={forecast.net_expected_return_pct:+.2f}%) -> {status}",
+                flush=True,
+            )
 
             if forecast.passes_filter:
                 surviving_candidates.append((ticker, forecast))
-        except Exception as e:
-            print(f"      [!] Failed to forecast {ticker}: {e}")
+            all_forecasts.append(
+                {
+                    "ticker": ticker,
+                    "consensus_direction": forecast.consensus_direction,
+                    "consensus_score": forecast.consensus_score,
+                    "passes_filter": forecast.passes_filter,
+                    "expected_return_pct": forecast.expected_return_pct,
+                    "p10_price": forecast.p10_price,
+                    "p50_price": forecast.p50_price,
+                    "p90_price": forecast.p90_price,
+                    "last_close": forecast.last_close,
+                }
+            )
+        except Exception as exc:
+            print(f"      [!] Failed to forecast {ticker}: {exc}", flush=True)
 
-    # 3. 03:00 Committee: TradingAgents Debate
+    # 3. 03:00 UTC Committee: TradingAgents Debate + Quantitative/Macro HOLD Vetoes
     committee = TradingCommittee()
     trade_proposals = []
 
-    print(f"\n[03:00 Committee: Debating {len(surviving_candidates)} Surviving Candidates (Bull vs Bear)]")
+    print(f"\n[03:00 Committee: Debating {len(surviving_candidates)} Surviving Candidates]", flush=True)
     for ticker, forecast in surviving_candidates:
-        proposal = committee.evaluate_candidate(ticker, macro_brief, forecast)
+        proposal = committee.evaluate_candidate(
+            ticker,
+            macro_brief,
+            forecast,
+            force_deterministic=eff_deterministic,
+        )
+        decision = str(getattr(proposal, "decision", "HOLD") or "HOLD").upper().strip()
+        if decision not in ("BUY", "SELL"):
+            veto_msg = getattr(proposal, "veto_reason", "") or "Committee recommended HOLD"
+            print(f"  --> VETOED {ticker} -> HOLD ({veto_msg})", flush=True)
+            continue
         trade_proposals.append(proposal)
 
-    # 4. 05:00 Risk Manager: 1% Equity Sizing
-    risk_manager = RiskAndOrderManager()
-    sized_trades = []
+    # 4. 05:00 UTC Risk Manager: Equity Sizing, Portfolio & Correlation Guards
+    risk_manager = RiskAndOrderManager(use_alpaca_client=not dry_run)
+    if dry_run or getattr(risk_manager, "alpaca_client", None) is None:
+        equity = float(cfg.risk.portfolio_equity)
+        open_positions: List[Dict[str, Any]] = []
+        current_drawdown_pct = 0.0
+    else:
+        equity, open_positions, current_drawdown_pct = _resolve_live_account_state(
+            risk_manager, cfg.risk.portfolio_equity
+        )
 
-    print("\n[05:00 Risk Manager: Sizing Trades to 1% of Equity & Validating R:R >= 2.0]")
+    sized_trades = []
+    print(
+        f"\n[05:00 Risk Manager: Sizing {len(trade_proposals)} Proposals "
+        f"(Equity=${equity:,.2f}, Open={len(open_positions)}, DD={current_drawdown_pct*100:.2f}%)]",
+        flush=True,
+    )
     for prop in trade_proposals:
-        order = risk_manager.size_trade(prop)
+        order = risk_manager.size_trade(
+            prop,
+            equity=equity,
+            open_positions=open_positions,
+            current_drawdown_pct=current_drawdown_pct,
+        )
         if order:
             sized_trades.append(order)
-            print(f"  --> Approved {order.ticker} {order.action}: Entry={order.entry_price}, Stop={order.stop_loss}, Qty={order.quantity}, Risk=${order.dollar_risk:,.2f}, R:R=1:{order.reward_to_risk}")
+            open_positions.append(
+                {
+                    "ticker": order.ticker,
+                    "symbol": order.broker_symbol or order.ticker,
+                    "action": order.action,
+                    "qty": order.quantity,
+                    "entry_price": order.entry_price,
+                    "stop_loss": order.stop_loss,
+                    "dollar_risk": order.dollar_risk,
+                    "notional": order.notional_value or (order.quantity * order.entry_price),
+                }
+            )
+            print(
+                f"  --> Approved {order.ticker} {order.action}: Entry={order.entry_price}, "
+                f"Stop={order.stop_loss}, Qty={order.quantity}, Risk=${order.dollar_risk:,.2f}, "
+                f"R:R=1:{order.reward_to_risk}",
+                flush=True,
+            )
 
-    # 5. 07:30 Morning Brief Delivery
-    print("\n[07:30 Morning Brief]")
+    # 5. 07:30 UTC Morning Brief Delivery
+    print("\n[07:30 Morning Brief]", flush=True)
     brief_text = risk_manager.generate_morning_brief(macro_brief, sized_trades)
-    print(brief_text)
+    print(brief_text, flush=True)
 
-    # 6. 09:25 Order Staging
-    if sized_trades:
-        print("\n[09:25 Order Staging]")
-        staged = risk_manager.stage_bracket_orders(sized_trades)
-        print(f"Staged {len(staged)} bracket orders for market open.")
+    # 6. 09:25 EST/EDT Order Staging (always update staged_bracket_orders.json, even when [])
+    proxy_prices: Dict[str, float] = {}
+    current_prices: Dict[str, float] = {}
+    is_live_broker = (not dry_run) and (getattr(risk_manager, "alpaca_client", None) is not None)
 
-    print("\n" + "=" * 70)
-    print("🌙 OVERNIGHT PIPELINE COMPLETE")
-    print("=" * 70)
+    for order in sized_trades:
+        t_up = str(order.ticker).upper().strip()
+        b_sym = str(order.broker_symbol or cfg.alpaca.broker_symbol_map.get(t_up, t_up)).upper().strip()
+
+        if b_sym != t_up and "/" not in b_sym and t_up != "BTCUSD" and b_sym not in proxy_prices:
+            px: Optional[float] = None
+            if is_live_broker:
+                px = _fetch_alpaca_latest_price(risk_manager.alpaca_client, b_sym)
+            if px is None:
+                px = _fetch_yf_latest_price(b_sym)
+            if px is not None:
+                proxy_prices[b_sym] = px
+                proxy_prices[t_up] = px
+
+        # CRITICAL (T3-03): Only supply current_prices from live broker quotes when NOT dry_run.
+        if is_live_broker and "/" not in b_sym and t_up not in current_prices:
+            live_px = _fetch_alpaca_latest_price(risk_manager.alpaca_client, b_sym)
+            if live_px is not None:
+                if b_sym == t_up:
+                    current_prices[t_up] = live_px
+
+    print("\n[09:25 Order Staging]", flush=True)
+    staged = risk_manager.stage_bracket_orders(
+        sized_trades,
+        dry_run=dry_run,
+        current_prices=current_prices or None,
+        proxy_prices=proxy_prices or None,
+    )
+    print(f"Staged {len(staged)} bracket orders ({'dry-run' if dry_run else 'live/paper'}).", flush=True)
+
+    try:
+        from web.ledger import record_pipeline_snapshot
+
+        record_pipeline_snapshot(
+            market_regime=str(macro_brief.market_regime),
+            geopolitical_risk_score=float(macro_brief.geopolitical_risk_score),
+            headlines=list(macro_brief.headline_summary or []),
+            brief_text=brief_text,
+            forecasts=all_forecasts,
+            orders=staged,
+            horizon_hours=eff_pred_len,
+        )
+    except Exception as exc:
+        print(f"[Dashboard] Snapshot persistence skipped: {exc}", flush=True)
+
+    print("\n" + "=" * 70, flush=True)
+    print("OVERNIGHT PIPELINE COMPLETE", flush=True)
+    print("=" * 70, flush=True)
+
+    return {
+        "macro_brief": macro_brief,
+        "processed_tickers": processed_tickers,
+        "sized_trades": sized_trades,
+        "staged_orders": staged,
+    }
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run Overnight Quantitative Trading Pipeline")
     parser.add_argument("--tickers", nargs="+", default=None, help="List of candidate tickers (e.g. EURUSD GBPUSD XAUUSD SPY)")
-    parser.add_argument("--sample-count", type=int, default=30, help="Number of Kronos paths to sample per ticker (default: 30)")
-    parser.add_argument("--pred-len", type=int, default=12, help="Prediction horizon bars (default: 12)")
+    parser.add_argument("--sample-count", type=int, default=None, help="Number of Kronos paths to sample per ticker (default: cfg.kronos.sample_count)")
+    parser.add_argument("--pred-len", type=int, default=None, help="Prediction horizon bars (default: cfg.kronos.pred_len)")
+    parser.add_argument("--dry-run", action="store_true", help="Simulate order staging without submitting live/paper Alpaca orders")
+    parser.add_argument("--deterministic", action="store_true", help="Force deterministic committee evaluation")
+    parser.add_argument("--seed", type=int, default=42, help="Sampling seed (default: 42)")
     args = parser.parse_args()
 
-    run_overnight_pipeline(tickers=args.tickers, sample_count=args.sample_count, pred_len=args.pred_len)
-
+    run_overnight_pipeline(
+        tickers=args.tickers,
+        sample_count=args.sample_count,
+        pred_len=args.pred_len,
+        dry_run=args.dry_run,
+        deterministic=True if args.deterministic else None,
+        seed=args.seed,
+    )

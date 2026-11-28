@@ -98,14 +98,16 @@ def test_T3_02_tight_stop_leverage_cap_plus_backtest_gap_through_slippage(monkey
         pytest.fail("RiskConfig missing PROJECT.md 'max_leverage_per_trade'")
 
     df = generate_ohlcv_df(n_bars=200, start="2025-01-06T00:00:00Z", base_price=2500.0, drift=0.0, volatility=0.0002, spread=0.0, seed=5)
-    df.iloc[120, df.columns.get_loc("open")] = 2500.0
-    df.iloc[120, df.columns.get_loc("high")] = 2501.0
-    df.iloc[120, df.columns.get_loc("low")] = 2499.5
-    df.iloc[120, df.columns.get_loc("close")] = 2500.0
-    df.iloc[121, df.columns.get_loc("open")] = 2495.0
-    df.iloc[121, df.columns.get_loc("bid_open")] = 2495.0
-    df.iloc[121, df.columns.get_loc("low")] = 2494.0
-    df.iloc[121, df.columns.get_loc("bid_low")] = 2494.0
+    for col in ("open", "bid_open", "ask_open", "close", "bid_close", "ask_close"):
+        df.iloc[120, df.columns.get_loc(col)] = 2500.0
+    for col in ("high", "bid_high", "ask_high"):
+        df.iloc[120, df.columns.get_loc(col)] = 2501.0
+    for col in ("low", "bid_low", "ask_low"):
+        df.iloc[120, df.columns.get_loc(col)] = 2499.5
+    for col in ("open", "bid_open", "ask_open", "high", "bid_high", "ask_high", "close", "bid_close", "ask_close"):
+        df.iloc[121, df.columns.get_loc(col)] = 2495.0
+    for col in ("low", "bid_low", "ask_low"):
+        df.iloc[121, df.columns.get_loc(col)] = 2494.0
     _setup_dukascopy_stub(monkeypatch, df, spread=0.0)
 
     import config.settings as settings_mod
@@ -343,6 +345,7 @@ def test_T3_07_validation_mc_stress_consumes_backtester_outputs(monkeypatch):
             suggested_entry=float((history_df if history_df is not None else df)["close"].iloc[-1]),
             suggested_stop_loss=float((history_df if history_df is not None else df)["close"].iloc[-1]) - 8.0,
             suggested_tp1=float((history_df if history_df is not None else df)["close"].iloc[-1]) + 16.0,
+            atr_14=5.0,
         )
     )
     summary = engine.run_backtest(

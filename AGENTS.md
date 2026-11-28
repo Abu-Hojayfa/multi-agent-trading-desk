@@ -55,18 +55,15 @@ flowchart TD
 
 ---
 
-### 📈 Agent 2: The Forecaster (Kronos K-Line Foundation Model)
+### 📈 Agent 2: The Forecaster (Kronos K-Line Foundation Model — Chaos & Tail-Risk Filter)
 - **Engine**: `NeoQuasar/Kronos-base` (Decoder-only Transformer trained on 12B+ candlestick tokens across 45+ global exchanges).
-- **Role**: Quantitative trajectory modeling via autoregressive Monte Carlo sampling.
-- **The 70% Consensus Gate**:
-  - Kronos autoregressively generates $S$ future price trajectories ($S = 20$ to $100$) over a forecast horizon $P$ (12 to 60 bars).
-  - Terminal close prices are evaluated against the current close $C_0$:
-    $$\text{Bullish Paths} = \sum_{s=1}^S \mathbb{I}(C_{s, P} > C_0)$$
-    $$\text{Bearish Paths} = \sum_{s=1}^S \mathbb{I}(C_{s, P} < C_0)$$
-    $$\text{Consensus Score} = \frac{\max(\text{Bullish Paths}, \text{Bearish Paths})}{S}$$
-  - **The Filter Rule**:
-    $$\text{If } \text{Consensus Score} < 0.70 \implies \mathbf{REJECT \ (NO \ TRADE)}$$
-    Any asset displaying high path entropy (divergent trajectories) is categorized as noise and filtered out.
+- **Role (Post-Ablation Upgrade)**: Quantitative trajectory & tail-risk modeling via autoregressive Monte Carlo sampling.
+  - **Empirical Finding (3Y IS Diagnostic)**: When used as a standalone directional signal, Kronos exhibited a 90% BEARISH skew (334 BEAR / 37 BULL over 2021–2024) with near-random 24h directional accuracy (37.8% BULL, 48.2% BEAR), producing PF = 0.33 (IS) and 0.49 (OOS).
+  - **Updated Role**: Kronos is now used as a **Chaos & Tail-Risk Filter** alongside the Daily-ATR Momentum engine:
+    1. **Path Spread Chaos Veto**: Reject if $|P_{90} - P_{10}| > 4.0 \times \text{Daily ATR}_{14}$.
+    2. **Extreme Contrary Consensus Veto**: Reject if Kronos directional consensus $\ge 95\%$ strictly opposes the Daily-ATR Momentum direction.
+- **The 70% Consensus Gate (Fallback / Short-Horizon Mode)**:
+  - When `history_df` has $< 1440$ bars or `use_momentum_override=False`, Kronos autoregressively generates $S$ future price trajectories ($S = 20$ to $100$) over horizon $P$ and enforces $\text{Consensus Score} \ge 0.70$.
 
 ---
 
@@ -97,11 +94,26 @@ flowchart TD
 
 ---
 
-### 🎯 Agent 6: CIO / Lead Trader (Synthesizer)
-- **Directive**: Merges the Bull and Bear arguments into a cohesive execution blueprint:
-  - Definitive action: `BUY`, `SELL`, or `HOLD`
-  - Limit Entry, Bracket Stop Loss, Take Profit 1 (2.0R), Take Profit 2 (3.0R), Take Profit 3 (Stretch target)
-  - Final verdict and risk warning.
+### 🎯 Agent 6: CIO / Lead Trader (Daily-ATR Momentum + Committee Synthesis)
+- **Directive**: Merges Daily-ATR Momentum trend alignment with Bull/Bear arguments and Kronos chaos filtering into a cohesive execution blueprint:
+  - **Daily-ATR Momentum Signal** (`StrategyConfig.use_momentum_override = True`):
+    - Evaluated at `eval_hour_utc = 13` (London/NY overlap, outperforming 00:00 UTC Asian session).
+    - **BUY**: $\text{EMA}_{10\text{d}} > \text{EMA}_{30\text{d}} > \text{EMA}_{60\text{d}}$ and $R_{72\text{h}} > +0.8\%$.
+    - **SELL**: $\text{EMA}_{10\text{d}} < \text{EMA}_{30\text{d}} < \text{EMA}_{60\text{d}}$ and $R_{72\text{h}} < -0.8\%$.
+    - **Sizing & Horizon**: $\text{SL} = 1.5 \times \text{Daily ATR}_{14}$, $\text{TP}_1 = 2.2\text{R}$, $\text{TP}_2 = 3.0\text{R}$, $\text{TP}_3 = 4.0\text{R}$, max holding horizon $360$ bars (15 days), non-overlapping positions.
+  - **Drawdown Circuit Breaker Recovery**: At $10\%$ MTM drawdown, pauses new entries for a 1-week cooldown (`168` bars), then resumes at $0.5\times$ risk (`0.5%` equity) until equity recovers above $95\%$ of peak.
+
+---
+
+## 3B. Quantitative Ablation Evidence (XAUUSD 5-Year Validation)
+
+| Configuration | Window | Trades | Win Rate | Profit Factor | Net PnL | Max DD | MC P(Neg) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Kronos-Only (Baseline)** | 3Y IS (2021–2024) | 72 | 27.78% | 0.48 | -\$10,093 | 10.09% | — |
+| **Kronos-Only (Upgraded Gates)** | 3Y IS (2021–2024) | 39 | 33.33% | 0.33 | -\$10,369 | 10.58% | — |
+| **Kronos-Only (Upgraded Gates)** | 2Y OOS (2024–2026) | 42 | 33.33% | 0.49 | -\$9,781 | 10.36% | 97.0% |
+| **Daily-ATR Momentum + Kronos Chaos** | 3Y IS (2021–2024) | 69 | 47.83% | **1.43** | **+\$14,931** | 7.08% | 8.7% |
+| **Daily-ATR Momentum + Kronos Chaos** | 2Y OOS (2024–2026) | 48 | **60.42%** | **2.57** | **+\$33,009** | **4.94%** | **0.2%** |
 
 ---
 
