@@ -41,6 +41,7 @@ app = FastAPI(
 
 
 @app.get("/", response_class=HTMLResponse)
+@app.get("/history", response_class=HTMLResponse)
 def index() -> HTMLResponse:
     html_path = TEMPLATES_DIR / "index.html"
     return HTMLResponse(content=html_path.read_text(encoding="utf-8"))

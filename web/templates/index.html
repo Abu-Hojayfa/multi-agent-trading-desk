@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Multi-Agent Trading Desk — Outlook & Prediction Ledger</title>
+  <title>Multi-Agent Trading Desk</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -37,13 +37,13 @@
 
     header {
       border-bottom: 1px solid var(--border-hairline);
-      padding: 20px 32px;
+      padding: 16px 32px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 16px;
-      background: rgba(8, 13, 23, 0.85);
+      background: rgba(8, 13, 23, 0.88);
       backdrop-filter: blur(10px);
       position: sticky;
       top: 0;
@@ -65,31 +65,56 @@
     }
 
     .brand h1 {
-      font-size: 1.15rem;
+      font-size: 1.1rem;
       font-weight: 600;
       letter-spacing: -0.02em;
     }
 
-    .brand span {
-      font-size: 0.78rem;
-      color: var(--text-secondary);
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 4px;
       border-left: 1px solid var(--border-hairline);
-      padding-left: 12px;
+      padding-left: 16px;
+      margin-left: 4px;
+    }
+
+    .nav-link {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-secondary);
+      padding: 6px 14px;
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 0.78rem;
+      cursor: pointer;
+      text-decoration: none;
+      transition: color 160ms var(--ease-out), border-color 160ms var(--ease-out), background 160ms var(--ease-out);
+    }
+
+    .nav-link:hover {
+      color: var(--text-primary);
+      border-color: var(--border-hairline);
+    }
+
+    .nav-link.active {
+      color: var(--text-primary);
+      border-color: var(--accent-teal);
+      background: rgba(45, 212, 191, 0.08);
     }
 
     .header-actions {
       display: flex;
       align-items: center;
-      gap: 12px;
+      gap: 10px;
     }
 
     .btn {
       background: var(--bg-elevated);
       color: var(--text-primary);
       border: 1px solid var(--border-hairline);
-      padding: 8px 14px;
+      padding: 7px 14px;
       font-family: "IBM Plex Mono", monospace;
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       cursor: pointer;
       transition: border-color 180ms var(--ease-out), background 180ms var(--ease-out);
     }
@@ -105,16 +130,19 @@
       padding: 28px 32px 64px;
     }
 
+    .view-panel { display: none; }
+    .view-panel.active { display: block; }
+
     .kpi-strip {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
       border-top: 1px solid var(--border-hairline);
       border-bottom: 1px solid var(--border-hairline);
       margin-bottom: 32px;
     }
 
     .kpi-cell {
-      padding: 18px 20px;
+      padding: 16px 20px;
       border-right: 1px solid var(--border-hairline);
     }
 
@@ -129,7 +157,7 @@
     }
 
     .kpi-value {
-      font-size: 1.35rem;
+      font-size: 1.3rem;
       font-weight: 600;
       color: var(--text-primary);
     }
@@ -162,13 +190,15 @@
 
     .grid-2 {
       display: grid;
-      grid-template-columns: 1.2fr 0.8fr;
+      grid-template-columns: 1.25fr 0.75fr;
       gap: 32px;
       margin-bottom: 36px;
     }
 
     @media (max-width: 960px) {
       .grid-2 { grid-template-columns: 1fr; }
+      header { padding: 14px 18px; }
+      main { padding: 20px 18px 48px; }
     }
 
     table {
@@ -224,6 +254,29 @@
       overflow-y: auto;
     }
 
+    .news-list {
+      list-style: none;
+      border-top: 1px solid var(--border-hairline);
+      margin-bottom: 36px;
+    }
+
+    .news-list li {
+      padding: 12px 4px;
+      border-bottom: 1px solid rgba(30, 45, 71, 0.55);
+      font-size: 0.88rem;
+      color: var(--text-primary);
+      display: flex;
+      gap: 12px;
+      align-items: baseline;
+    }
+
+    .news-idx {
+      color: var(--accent-teal);
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 0.74rem;
+      min-width: 24px;
+    }
+
     .tabs {
       display: flex;
       gap: 8px;
@@ -249,7 +302,7 @@
 
     .empty-state {
       color: var(--text-secondary);
-      padding: 20px 0;
+      padding: 18px 0;
       font-size: 0.85rem;
     }
   </style>
@@ -259,89 +312,147 @@
     <div class="brand">
       <div class="pulse-dot"></div>
       <h1>Multi-Agent Trading Desk</h1>
-      <span class="mono" id="paper-badge">PAPER DESK · KRONOS + SCOUT + COMMITTEE</span>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="/" id="nav-live" class="nav-link active" onclick="switchView('live', event)">Live Desk</a>
+        <a href="/history" id="nav-history" class="nav-link" onclick="switchView('history', event)">History & Backtest</a>
+      </nav>
     </div>
     <div class="header-actions">
-      <button class="btn" onclick="resolvePending()">Resolve Matured Predictions</button>
+      <button class="btn" onclick="resolvePending()">Resolve Matured</button>
       <button class="btn" onclick="loadAll()">Refresh</button>
     </div>
   </header>
 
   <main>
-    <section class="kpi-strip">
-      <div class="kpi-cell">
-        <div class="kpi-label">Macro Regime</div>
-        <div class="kpi-value" id="kpi-regime">—</div>
-        <div class="kpi-sub mono" id="kpi-risk">Risk Score: —</div>
-      </div>
-      <div class="kpi-cell">
-        <div class="kpi-label">Consensus Gate / Risk</div>
-        <div class="kpi-value mono" id="kpi-gates">—</div>
-        <div class="kpi-sub mono" id="kpi-rr">Min R:R —</div>
-      </div>
-      <div class="kpi-cell">
-        <div class="kpi-label">OOS Benchmark (2Y)</div>
-        <div class="kpi-value mono" id="kpi-oos-pf">—</div>
-        <div class="kpi-sub mono" id="kpi-oos-sub">Awaiting validation JSON</div>
-      </div>
-      <div class="kpi-cell">
-        <div class="kpi-label">Monte Carlo 95% Tail DD</div>
-        <div class="kpi-value mono" id="kpi-mc-dd">—</div>
-        <div class="kpi-sub mono" id="kpi-mc-pneg">P(Neg Return): —</div>
-      </div>
-      <div class="kpi-cell">
-        <div class="kpi-label">Live Prediction Hit Rate</div>
-        <div class="kpi-value mono" id="kpi-live-wr">—</div>
-        <div class="kpi-sub mono" id="kpi-live-count">Logged: 0</div>
-      </div>
-    </section>
+    <!-- VIEW 1: LIVE DESK (News, Next Signals, Morning Brief) -->
+    <div id="view-live" class="view-panel active">
+      <section class="kpi-strip">
+        <div class="kpi-cell">
+          <div class="kpi-label">Macro Regime</div>
+          <div class="kpi-value" id="kpi-regime">—</div>
+          <div class="kpi-sub mono" id="kpi-risk">Risk Score: —</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">Active / Staged Signals</div>
+          <div class="kpi-value mono" id="kpi-staged">—</div>
+          <div class="kpi-sub mono" id="kpi-desk-mode">Paper Desk</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">Consensus & Risk Gate</div>
+          <div class="kpi-value mono" id="kpi-gates">—</div>
+          <div class="kpi-sub mono" id="kpi-rr">Min R:R —</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">Last Run (UTC)</div>
+          <div class="kpi-value mono" id="kpi-last-run" style="font-size:1.05rem;">—</div>
+          <div class="kpi-sub mono" id="kpi-watchlist">Watchlist: —</div>
+        </div>
+      </section>
 
-    <section class="grid-2">
-      <div>
+      <section class="grid-2">
+        <div>
+          <div class="section-header">
+            <h2>Next Signals & Staged Setups</h2>
+            <span class="mono" id="orders-count">0 staged</span>
+          </div>
+          <div id="orders-container">
+            <p class="empty-state">Loading next signals...</p>
+          </div>
+
+          <div class="section-header" style="margin-top: 32px;">
+            <h2>Latest Market Outlook by Ticker</h2>
+            <span class="mono">Most recent scan</span>
+          </div>
+          <div id="latest-outlook-container">
+            <p class="empty-state">Loading ticker outlook...</p>
+          </div>
+        </div>
+
+        <div>
+          <div class="section-header">
+            <h2>07:30 Morning Brief</h2>
+            <span class="mono" id="brief-name">—</span>
+          </div>
+          <div class="brief-box" id="brief-text">Loading morning brief...</div>
+        </div>
+      </section>
+
+      <section>
         <div class="section-header">
-          <h2>Latest Staged Setups & Market Bias</h2>
-          <span class="mono" id="orders-count">0 staged</span>
+          <h2>Overnight Macro & News Wire</h2>
+          <span class="mono" id="news-count">0 headlines</span>
         </div>
-        <div id="orders-container">
-          <p class="empty-state">Loading staged setups...</p>
+        <div id="news-container">
+          <p class="empty-state">Loading macro headlines...</p>
         </div>
-      </div>
-      <div>
+      </section>
+    </div>
+
+    <!-- VIEW 2: HISTORY & BACKTEST -->
+    <div id="view-history" class="view-panel">
+      <section class="kpi-strip">
+        <div class="kpi-cell">
+          <div class="kpi-label">Live Prediction Hit Rate</div>
+          <div class="kpi-value mono" id="kpi-live-wr">—</div>
+          <div class="kpi-sub mono" id="kpi-live-count">Logged: 0</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">OOS Benchmark (2Y)</div>
+          <div class="kpi-value mono" id="kpi-oos-pf">—</div>
+          <div class="kpi-sub mono" id="kpi-oos-sub">Awaiting validation JSON</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">Monte Carlo 95% Tail DD</div>
+          <div class="kpi-value mono" id="kpi-mc-dd">—</div>
+          <div class="kpi-sub mono" id="kpi-mc-pneg">P(Neg Return): —</div>
+        </div>
+      </section>
+
+      <section style="margin-bottom: 40px;">
         <div class="section-header">
-          <h2>07:30 Morning Brief</h2>
-          <span class="mono" id="brief-name">—</span>
+          <h2>Prediction vs. Reality Ledger</h2>
+          <span class="mono">Past Predictions vs. Resolved Market Outcomes</span>
         </div>
-        <div class="brief-box" id="brief-text">Loading morning brief...</div>
-      </div>
-    </section>
+        <div class="tabs">
+          <button class="tab-btn active" onclick="setFilter('ALL', this)">All</button>
+          <button class="tab-btn" onclick="setFilter('RESOLVED', this)">Resolved Only</button>
+          <button class="tab-btn" onclick="setFilter('STAGED', this)">Open / Staged</button>
+        </div>
+        <div id="predictions-container">
+          <p class="empty-state">Loading prediction ledger...</p>
+        </div>
+      </section>
 
-    <section style="margin-bottom: 36px;">
-      <div class="section-header">
-        <h2>Prediction vs. Reality Ledger</h2>
-        <span class="mono">Predicted Direction & Targets vs. Resolved Market Outcome</span>
-      </div>
-      <div class="tabs">
-        <button class="tab-btn active" onclick="setFilter('ALL', this)">All</button>
-        <button class="tab-btn" onclick="setFilter('RESOLVED', this)">Resolved Only</button>
-        <button class="tab-btn" onclick="setFilter('STAGED', this)">Open / Staged</button>
-      </div>
-      <div id="predictions-container">
-        <p class="empty-state">Loading prediction ledger...</p>
-      </div>
-    </section>
-
-    <section id="validation-section" style="display:none;">
-      <div class="section-header">
-        <h2>Multi-Year Backtest, Forward Test & Monte Carlo Summary</h2>
-        <span class="mono" id="val-symbol">XAUUSD</span>
-      </div>
-      <div id="validation-container"></div>
-    </section>
+      <section id="validation-section" style="display:none;">
+        <div class="section-header">
+          <h2>Multi-Year Backtest & Monte Carlo Benchmark</h2>
+          <span class="mono" id="val-symbol">XAUUSD</span>
+        </div>
+        <div id="validation-container"></div>
+      </section>
+    </div>
   </main>
 
   <script>
     let allPredictions = [];
     let currentFilter = 'ALL';
+
+    function switchView(view, event) {
+      if (event) event.preventDefault();
+      const isHistory = view === 'history';
+      document.getElementById('view-live').classList.toggle('active', !isHistory);
+      document.getElementById('view-history').classList.toggle('active', isHistory);
+      document.getElementById('nav-live').classList.toggle('active', !isHistory);
+      document.getElementById('nav-history').classList.toggle('active', isHistory);
+      const targetPath = isHistory ? '/history' : '/';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ view }, '', targetPath);
+      }
+    }
+
+    window.addEventListener('popstate', () => {
+      switchView(window.location.pathname === '/history' ? 'history' : 'live');
+    });
 
     function fmtNum(v, d = 2) {
       if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
@@ -362,18 +473,40 @@
       renderPredictions();
     }
 
+    function renderLatestOutlook() {
+      const el = document.getElementById('latest-outlook-container');
+      if (!allPredictions.length) {
+        el.innerHTML = '<p class="empty-state">No scan results logged yet. Run <code>scripts/run_pipeline.py</code> to generate the next market outlook.</p>';
+        return;
+      }
+      const latestRunId = allPredictions[0].run_id;
+      const latestRows = allPredictions.filter(r => r.run_id === latestRunId);
+      let html = `<table><thead><tr>
+        <th>Ticker</th><th>Direction Bias</th><th>Consensus</th><th>Signal</th><th>Entry / SL / TP1</th>
+      </tr></thead><tbody>`;
+      for (const r of latestRows) {
+        const levels = `${fmtNum(r.entry_price, 2)} / ${fmtNum(r.stop_loss, 2)} / ${fmtNum(r.tp1, 2)}`;
+        html += `<tr>
+          <td class="mono">${r.ticker}</td>
+          <td>${dirTag(r.predicted_direction)}</td>
+          <td class="mono">${fmtNum((r.consensus_score || 0) * 100, 1)}%</td>
+          <td>${dirTag(r.decision)}</td>
+          <td class="mono">${levels}</td>
+        </tr>`;
+      }
+      html += '</tbody></table>';
+      el.innerHTML = html;
+    }
+
     function renderPredictions() {
       const container = document.getElementById('predictions-container');
-      const rows = allPredictions.filter(r => {
-        if (currentFilter === 'ALL') return true;
-        return r.status === currentFilter;
-      });
+      const rows = allPredictions.filter(r => currentFilter === 'ALL' ? true : r.status === currentFilter);
       if (!rows.length) {
-        container.innerHTML = `<p class="empty-state">No logged predictions yet for this filter. Run <code>scripts/run_pipeline.py</code> to record live overnight forecasts.</p>`;
+        container.innerHTML = `<p class="empty-state">No logged predictions yet for this filter.</p>`;
         return;
       }
       let html = `<table><thead><tr>
-        <th>Timestamp (UTC)</th><th>Ticker</th><th>Kronos Bias</th><th>Consensus</th>
+        <th>Timestamp (UTC)</th><th>Ticker</th><th>Bias</th><th>Consensus</th>
         <th>Decision</th><th>Entry / SL / TP1</th><th>Actual Outcome</th><th>Realized %</th>
       </tr></thead><tbody>`;
       for (const r of rows) {
@@ -408,17 +541,20 @@
       ]);
 
       const run = ovRes.latest_run;
+      const orders = ovRes.staged_orders || [];
+
       document.getElementById('kpi-regime').textContent = run ? run.market_regime : 'Neutral';
       document.getElementById('kpi-risk').textContent = `Risk Score: ${run ? fmtNum(run.geopolitical_risk_score, 2) : '—'}`;
+      document.getElementById('kpi-staged').textContent = `${orders.length} staged`;
+      document.getElementById('kpi-desk-mode').textContent = ovRes.paper_mode ? 'Alpaca Paper Mode' : 'Live Mode';
       document.getElementById('kpi-gates').textContent = `${fmtNum((ovRes.consensus_gate || 0.7) * 100, 0)}% / ${fmtNum((ovRes.risk_per_trade_pct || 0.01) * 100, 1)}%`;
       document.getElementById('kpi-rr').textContent = `Min R:R 1:${fmtNum(ovRes.min_reward_to_risk || 2.0, 1)}`;
-      document.getElementById('kpi-live-wr').textContent = ovRes.live_stats.resolved_win_rate_pct !== null ? `${ovRes.live_stats.resolved_win_rate_pct}%` : 'Pending';
-      document.getElementById('kpi-live-count').textContent = `Logged: ${ovRes.live_stats.total_logged} (${ovRes.live_stats.resolved_count} resolved)`;
+      document.getElementById('kpi-last-run').textContent = run ? String(run.timestamp_utc || '').slice(0, 16).replace('T', ' ') : 'Awaiting run';
+      document.getElementById('kpi-watchlist').textContent = `Watchlist: ${(ovRes.watchlist || []).length} assets`;
 
       document.getElementById('brief-name').textContent = ovRes.latest_brief_file || 'No brief yet';
       document.getElementById('brief-text').textContent = ovRes.latest_brief_text || 'Run scripts/run_pipeline.py to generate a morning brief.';
 
-      const orders = ovRes.staged_orders || [];
       document.getElementById('orders-count').textContent = `${orders.length} staged`;
       const ordersEl = document.getElementById('orders-container');
       if (!orders.length) {
@@ -439,8 +575,26 @@
         ordersEl.innerHTML = oHtml;
       }
 
+      const headlines = (run && Array.isArray(run.headlines)) ? run.headlines : [];
+      document.getElementById('news-count').textContent = `${headlines.length} headlines`;
+      const newsEl = document.getElementById('news-container');
+      if (!headlines.length) {
+        newsEl.innerHTML = '<p class="empty-state">No macro headlines recorded yet.</p>';
+      } else {
+        let nHtml = '<ul class="news-list">';
+        headlines.forEach((h, idx) => {
+          nHtml += `<li><span class="news-idx">${String(idx + 1).padStart(2, '0')}</span><span>${h}</span></li>`;
+        });
+        nHtml += '</ul>';
+        newsEl.innerHTML = nHtml;
+      }
+
       allPredictions = prRes.predictions || [];
+      renderLatestOutlook();
       renderPredictions();
+
+      document.getElementById('kpi-live-wr').textContent = ovRes.live_stats.resolved_win_rate_pct !== null ? `${ovRes.live_stats.resolved_win_rate_pct}%` : 'Pending';
+      document.getElementById('kpi-live-count').textContent = `Logged: ${ovRes.live_stats.total_logged} (${ovRes.live_stats.resolved_count} resolved)`;
 
       if (valRes.available && valRes.validation) {
         const v = valRes.validation;
@@ -457,13 +611,14 @@
         document.getElementById('validation-container').innerHTML = `<table>
           <thead><tr><th>Window</th><th>Period</th><th>Trades</th><th>Win Rate</th><th>Profit Factor</th><th>Sharpe</th><th>Max DD</th><th>Net PnL</th></tr></thead>
           <tbody>
-            <tr><td class="mono">3Y In-Sample (Upgraded)</td><td class="mono">${isUp.start_date || ''} → ${isUp.end_date || ''}</td><td class="mono">${isUp.trades_executed || 0}</td><td class="mono">${fmtNum(isUp.win_rate_pct, 2)}%</td><td class="mono">${fmtNum(isUp.profit_factor, 2)}</td><td class="mono">${fmtNum(isUp.sharpe_ratio, 2)}</td><td class="mono">${fmtNum(isUp.max_drawdown_pct, 2)}%</td><td class="mono">$${fmtNum(isUp.total_pnl_dollars, 2)}</td></tr>
-            <tr><td class="mono">2Y Frozen OOS (Upgraded)</td><td class="mono">${oos.start_date || ''} → ${oos.end_date || ''}</td><td class="mono">${oos.trades_executed || 0}</td><td class="mono">${fmtNum(oos.win_rate_pct, 2)}%</td><td class="mono">${fmtNum(oos.profit_factor, 2)}</td><td class="mono">${fmtNum(oos.sharpe_ratio, 2)}</td><td class="mono">${fmtNum(oos.max_drawdown_pct, 2)}%</td><td class="mono">$${fmtNum(oos.total_pnl_dollars, 2)}</td></tr>
+            <tr><td class="mono">3Y In-Sample</td><td class="mono">${isUp.start_date || ''} → ${isUp.end_date || ''}</td><td class="mono">${isUp.trades_executed || 0}</td><td class="mono">${fmtNum(isUp.win_rate_pct, 2)}%</td><td class="mono">${fmtNum(isUp.profit_factor, 2)}</td><td class="mono">${fmtNum(isUp.sharpe_ratio, 2)}</td><td class="mono">${fmtNum(isUp.max_drawdown_pct, 2)}%</td><td class="mono">$${fmtNum(isUp.total_pnl_dollars, 2)}</td></tr>
+            <tr><td class="mono">2Y Frozen OOS</td><td class="mono">${oos.start_date || ''} → ${oos.end_date || ''}</td><td class="mono">${oos.trades_executed || 0}</td><td class="mono">${fmtNum(oos.win_rate_pct, 2)}%</td><td class="mono">${fmtNum(oos.profit_factor, 2)}</td><td class="mono">${fmtNum(oos.sharpe_ratio, 2)}</td><td class="mono">${fmtNum(oos.max_drawdown_pct, 2)}%</td><td class="mono">$${fmtNum(oos.total_pnl_dollars, 2)}</td></tr>
           </tbody>
         </table>`;
       }
     }
 
+    switchView(window.location.pathname === '/history' ? 'history' : 'live');
     loadAll();
   </script>
 </body>
