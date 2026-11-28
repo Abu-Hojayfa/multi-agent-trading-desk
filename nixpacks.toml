@@ -1,8 +1,12 @@
 [phases.setup]
-nixPkgs = ["python312"]
+nixPkgs = ["python312", "python312Packages.pip"]
 
 [phases.install]
-cmds = ["pip install -r requirements-web.txt"]
+cmds = [
+  "python -m venv /app/.venv",
+  "/app/.venv/bin/pip install --upgrade pip",
+  "/app/.venv/bin/pip install -r requirements-web.txt"
+]
 
 [start]
-cmd = "python scripts/run_dashboard.py"
+cmd = "/app/.venv/bin/python scripts/run_dashboard.py --host 0.0.0.0 --port $PORT"
