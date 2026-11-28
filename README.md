@@ -49,7 +49,22 @@ Evaluated on 5 years of hourly Dukascopy V1 BID+ASK data with realistic spread, 
 | **MC 95% Tail DD** | — | 17.9% | 13.44% | **7.87%** |
 
 - **Cost Stress Resilience (2Y OOS XAUUSD)**: Remains profitable at **5.0x transaction costs** (PF **1.76**, Net **+\$19,933**, MaxDD **5.93%**).
-- **Cross-Asset Note**: Applying the same `XAUUSD` momentum parameters out-of-the-box to `USDJPY` produced negative expectancy (IS PF 0.90, OOS PF 0.68); FX pairs require dedicated breakout/trailing-stop calibration rather than shared gold momentum parameters.
+
+### Cross-Asset Validation Summary
+
+| Asset | Window | Trades | Win Rate | Profit Factor | Net PnL | Max DD | MC P(Neg) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **XAUUSD** | IS 3Y | 69 | 47.83% | **1.43** | **+\$14,931** | 7.08% | 8.7% |
+| **XAUUSD** | OOS 2Y | 48 | **60.42%** | **2.57** | **+\$33,009** | **4.94%** | **0.2%** |
+| **EURUSD** | IS 3Y | 50 | 54.00% | 1.37 | +\$8,277 | 4.20% | 19.0% |
+| **EURUSD** | OOS 2Y | 23 | 47.83% | 1.00 | -\$18 | 5.00% | 49.6% |
+| **USDJPY** | IS 3Y | — | — | 0.90 | -\$3,439 | — | — |
+| **USDJPY** | OOS 2Y | — | — | 0.68 | -\$5,870 | — | 81.9% |
+
+**Key findings:**
+- **XAUUSD is the primary validated instrument.** The Daily-ATR Momentum parameters were calibrated on gold and show exceptional OOS generalisation (PF 2.57, MC P(Neg) 0.2%).
+- **EURUSD IS shows promise** (PF 1.37, 54% WR) but OOS degrades to breakeven (PF 1.00). EURUSD requires narrower ATR multipliers or a mean-reversion entry overlay — the gold trend-following params overfit to gold's regime.
+- **USDJPY requires a dedicated breakout + trailing-stop strategy.** Applying XAUUSD momentum params directly produces consistent losses. Per-symbol `StrategyConfig` overrides are on the roadmap.
 
 ---
 
@@ -157,6 +172,44 @@ Open `http://127.0.0.1:8000` to view live overnight market regime calls, staged 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/
 ```
+
+---
+
+## 🌐 Deploying the Dashboard (Public URL)
+
+The FastAPI dashboard can be hosted for free on [Railway](https://railway.app) or [Render](https://render.com) — the repo already contains the deployment config files.
+
+### Railway (Recommended — ~2 min setup)
+
+1. Go to [railway.app](https://railway.app) → **New Project → Deploy from GitHub repo**
+2. Select `Abu-Hojayfa/multi-agent-trading-desk` — Railway auto-detects `railway.toml` + `nixpacks.toml`
+3. In **Variables** tab, add:
+
+   | Variable | Value |
+   |---|---|
+   | `ALPACA_API_KEY` | your paper API key |
+   | `ALPACA_SECRET_KEY` | your paper secret |
+   | `ALPACA_PAPER` | `true` |
+   | `FINNHUB_API_KEY` | your Finnhub key |
+   | `WORLDMONITOR_API_KEY` | your World Monitor key |
+
+4. Click **Deploy** → get a public URL like `https://multi-agent-trading-desk.up.railway.app`
+
+The `PORT` environment variable is injected automatically; `run_dashboard.py` reads it.
+
+### Render (Alternative)
+
+Same steps — `render.yaml` is pre-configured. Note: Render's free tier sleeps after 15 min of inactivity.
+
+### Available Endpoints
+
+| Path | Description |
+|---|---|
+| `/` | Live dark-themed dashboard |
+| `/api/health` | Health check (`{"status":"ok"}`) |
+| `/api/overview` | Latest run, staged orders, win rate |
+| `/api/predictions` | Full Prediction vs. Reality ledger |
+| `/api/validation` | Backtest validation telemetry |
 
 ---
 
