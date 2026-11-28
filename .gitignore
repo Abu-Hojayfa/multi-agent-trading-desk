@@ -22,7 +22,11 @@ __pycache__/
 
 # Raw market data & ephemeral runtime outputs
 data/*.csv
+data/*.csv.gz
 data/*.parquet
+data/*.npy
+data/historical/
+data/forecast_cache/
 data/morning_brief_*.txt
 data/staged_bracket_orders.json
 data/*backtest*.json

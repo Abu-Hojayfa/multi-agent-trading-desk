@@ -5,14 +5,18 @@ and stages bracket orders on Alpaca Paper Trading or local paper journal.
 """
 
 from dataclasses import dataclass, asdict
-from datetime import datetime
-from typing import Dict, List, Optional
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
 import json
+import math
 from pathlib import Path
 
 from config.settings import RiskConfig, AlpacaConfig, get_config
 from modules.world_monitor.scout import MacroBrief
 from modules.trading_agents.committee import TradeProposal
+
+
+_FX_CRYPTO_TICKERS = {"EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "BTCUSD"}
 
 
 @dataclass
@@ -30,18 +34,27 @@ class SizedTradeOrder:
     reward_to_risk: float
     why_this_could_fail: str
     staged_at: str
-    status: str  # "STAGED", "SUBMITTED", "SIMULATED"
+    status: str  # "STAGED", "SUBMITTED", "SIMULATED", "SKIPPED_STALE", "UNSUPPORTED", "REJECTED"
     broker_order_id: Optional[str] = None
+    broker_symbol: Optional[str] = None
+    notional_value: float = 0.0
 
 
 class RiskAndOrderManager:
-    """Manages quantitative position sizing and staging bracket orders."""
+    """Manages quantitative position sizing, portfolio risk guards, and staging bracket orders."""
 
-    def __init__(self, risk_config: Optional[RiskConfig] = None, alpaca_config: Optional[AlpacaConfig] = None):
+    def __init__(
+        self,
+        risk_config: Optional[RiskConfig] = None,
+        alpaca_config: Optional[AlpacaConfig] = None,
+        data_dir: Optional[Path] = None,
+        use_alpaca_client: bool = True,
+    ):
         cfg = get_config()
         self.risk_config = risk_config or cfg.risk
         self.alpaca_config = alpaca_config or cfg.alpaca
-        self.alpaca_client = self._init_alpaca_client()
+        self.data_dir = Path(data_dir) if data_dir is not None else None
+        self.alpaca_client = self._init_alpaca_client() if use_alpaca_client else None
 
     def _init_alpaca_client(self):
         """Initialize Alpaca Paper Trading client if credentials are configured."""
@@ -51,7 +64,7 @@ class RiskAndOrderManager:
                 client = TradingClient(
                     api_key=self.alpaca_config.api_key,
                     secret_key=self.alpaca_config.secret_key,
-                    paper=self.alpaca_config.paper
+                    paper=self.alpaca_config.paper,
                 )
                 print("[Execution] Connected to Alpaca Paper Trading API.")
                 return client
@@ -59,108 +72,672 @@ class RiskAndOrderManager:
                 print(f"[Execution] Alpaca client initialization notice: {e}. Running in local paper staging mode.")
         return None
 
-    def size_trade(self, proposal: TradeProposal) -> Optional[SizedTradeOrder]:
-        """Size a trade to strictly 1.0% of portfolio equity."""
-        if proposal.decision == "HOLD":
+    def _resolve_data_dir(self) -> Path:
+        if self.data_dir is not None:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            return self.data_dir
+        cfg_dir = get_config().data_dir
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        return cfg_dir
+
+    @staticmethod
+    def _usd_direction(symbol: str, action: str) -> int:
+        sym = symbol.upper().replace("/", "").strip()
+        act = action.upper().strip()
+        if act in ("BUY", "LONG"):
+            is_buy = True
+        elif act in ("SELL", "SHORT"):
+            is_buy = False
+        else:
+            return 0
+
+        if sym in {"EURUSD", "GBPUSD", "XAUUSD", "BTCUSD", "FXE", "FXB", "GLD", "FXY"}:
+            return -1 if is_buy else 1
+        if sym in {"USDJPY", "UUP"}:
+            return 1 if is_buy else -1
+        return 0
+
+    def _symbol_aliases(self, symbol: str) -> set:
+        raw = str(symbol or "").upper().strip()
+        if not raw:
+            return set()
+        norm = raw.replace("/", "")
+        aliases = {raw, norm}
+        bmap = getattr(self.alpaca_config, "broker_symbol_map", {}) or {}
+        for spot, broker in bmap.items():
+            s_up = str(spot).upper().strip()
+            b_up = str(broker).upper().strip()
+            b_norm = b_up.replace("/", "")
+            if raw in (s_up, b_up) or norm in (s_up, b_norm):
+                aliases.update({s_up, b_up, b_norm})
+        return aliases
+
+    def _resolve_usd_direction(self, symbol: str, action: str) -> int:
+        direct = self._usd_direction(symbol, action)
+        if direct != 0:
+            return direct
+        raw = str(symbol or "").upper().strip()
+        norm = raw.replace("/", "")
+        bmap = getattr(self.alpaca_config, "broker_symbol_map", {}) or {}
+        inv_map = getattr(self.alpaca_config, "inverse_broker_symbols", {}) or {}
+        for spot, broker in bmap.items():
+            s_up = str(spot).upper().strip()
+            b_up = str(broker).upper().strip()
+            if raw == b_up or norm == b_up.replace("/", ""):
+                spot_dir = self._usd_direction(s_up, action)
+                if spot_dir != 0:
+                    if str(inv_map.get(s_up, "")).upper().strip() == b_up:
+                        return -spot_dir
+                    return spot_dir
+        return 0
+
+    @staticmethod
+    def _is_fractional_instrument(ticker: str) -> bool:
+        t_up = ticker.upper().strip()
+        return t_up in _FX_CRYPTO_TICKERS or "/" in t_up
+
+    @staticmethod
+    def _safe_finite_float(value: Any) -> Optional[float]:
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return None
+        return num if math.isfinite(num) else None
+
+    def size_trade(
+        self,
+        proposal: TradeProposal,
+        equity: Optional[float] = None,
+        open_positions: Optional[List[Dict[str, Any]]] = None,
+        current_drawdown_pct: float = 0.0,
+    ) -> Optional[SizedTradeOrder]:
+        """Size a trade strictly under 1% risk, R:R, leverage, position, correlation, and drawdown guards.
+
+        Args:
+            proposal: Committee TradeProposal (`BUY`/`SELL`/`HOLD`).
+            equity: Optional equity override; defaults to Alpaca account equity or `RiskConfig.portfolio_equity`.
+            open_positions: Optional active positions used for concurrency, duplicate-symbol, leverage, and USD correlation checks.
+            current_drawdown_pct: Portfolio drawdown as a decimal fraction (e.g. ``0.10`` = 10% drawdown).
+                Values ``> 1.0`` are treated as percentage points (e.g. ``10.0`` = 10% -> ``0.10``);
+                sub-1% drawdowns must be passed as decimals (e.g. ``0.005`` for 0.5%).
+        """
+        decision = str(getattr(proposal, "decision", None) or getattr(proposal, "action", "HOLD")).upper().strip()
+        if decision not in ("BUY", "SELL"):
             return None
 
-        # R:R check
-        if proposal.reward_to_risk < self.risk_config.min_reward_to_risk:
-            print(f"[Risk Manager] Discarding {proposal.ticker}: R:R ({proposal.reward_to_risk}) < minimum ({self.risk_config.min_reward_to_risk})")
+        entry = self._safe_finite_float(getattr(proposal, "entry_price", None))
+        stop = self._safe_finite_float(getattr(proposal, "stop_loss", None))
+        tp1 = self._safe_finite_float(getattr(proposal, "take_profit_1", None))
+        if entry is None or stop is None or tp1 is None:
+            return None
+        per_unit_risk = abs(entry - stop)
+
+        if entry <= 0.0 or stop <= 0.0 or tp1 <= 0.0 or per_unit_risk <= 1e-12:
             return None
 
-        equity = self.risk_config.portfolio_equity
-
-        # If Alpaca paper client is active, get real account equity
-        if self.alpaca_client:
-            try:
-                account = self.alpaca_client.get_account()
-                equity = float(account.equity)
-            except Exception:
-                pass
-
-        dollar_risk = equity * self.risk_config.max_risk_pct  # Exactly 1% of equity
-        per_unit_risk = abs(proposal.entry_price - proposal.stop_loss)
-
-        if per_unit_risk <= 0:
+        if decision == "BUY" and not (stop < entry < tp1):
+            return None
+        if decision == "SELL" and not (tp1 < entry < stop):
             return None
 
-        raw_qty = dollar_risk / per_unit_risk
+        # R:R check (both proposal attribute and price-implied geometry)
+        actual_rr = abs(tp1 - entry) / per_unit_risk
+        min_rr = float(self.risk_config.min_reward_to_risk)
+        prop_rr = self._safe_finite_float(getattr(proposal, "reward_to_risk", None))
+        if prop_rr is None or actual_rr + 1e-9 < min_rr or prop_rr + 1e-9 < min_rr:
+            print(f"[Risk Manager] Discarding {proposal.ticker}: R:R ({actual_rr:.2f}) < minimum ({min_rr:.2f})")
+            return None
 
-        # For forex or crypto vs stocks, round appropriately
-        qty = round(raw_qty, 2) if raw_qty >= 1 else round(raw_qty, 4)
+        # Drawdown circuit breaker (accepts decimal 0.10 or percentage 10.0)
+        dd_val = self._safe_finite_float(current_drawdown_pct)
+        if dd_val is None:
+            return None
+        dd = abs(dd_val)
+        if dd > 1.0:
+            dd = dd / 100.0
+        if dd >= float(self.risk_config.drawdown_circuit_breaker_pct):
+            print(
+                f"[Risk Manager] Circuit breaker active: drawdown {dd*100:.2f}% >= "
+                f"{self.risk_config.drawdown_circuit_breaker_pct*100:.2f}%"
+            )
+            return None
 
+        # Equity resolution
+        if equity is not None:
+            resolved_equity = self._safe_finite_float(equity)
+            if resolved_equity is None or resolved_equity <= 0.0:
+                return None
+        else:
+            fallback_equity = self._safe_finite_float(self.risk_config.portfolio_equity)
+            resolved_equity = fallback_equity if fallback_equity is not None else 0.0
+            if self.alpaca_client is not None:
+                try:
+                    account = self.alpaca_client.get_account()
+                    acct_equity = self._safe_finite_float(getattr(account, "equity", None))
+                    if acct_equity is not None:
+                        resolved_equity = acct_equity
+                except Exception:
+                    pass
+            if not math.isfinite(resolved_equity) or resolved_equity <= 0.0:
+                return None
+
+        # Concurrent positions & duplicate ticker check
+        positions = list(open_positions or [])
+        if len(positions) >= int(self.risk_config.max_concurrent_positions):
+            print(f"[Risk Manager] Discarding {proposal.ticker}: max concurrent positions ({self.risk_config.max_concurrent_positions}) reached")
+            return None
+
+        target_ticker = proposal.ticker.upper().strip()
+        target_aliases = self._symbol_aliases(target_ticker)
+        for pos in positions:
+            pos_sym = str(pos.get("ticker") or pos.get("symbol") or "").upper().strip()
+            if pos_sym and (pos_sym == target_ticker or bool(target_aliases & self._symbol_aliases(pos_sym))):
+                print(f"[Risk Manager] Discarding {proposal.ticker}: position already open ({pos_sym})")
+                return None
+
+        # Notional leverage cap
+        target_dollar_risk = resolved_equity * float(self.risk_config.max_risk_pct)
+        raw_qty = target_dollar_risk / per_unit_risk
+
+        open_notional = 0.0
+        for pos in positions:
+            raw_notional = pos.get("notional")
+            if raw_notional is not None:
+                n_val = self._safe_finite_float(raw_notional)
+                if n_val is None:
+                    print(f"[Risk Manager] Discarding {proposal.ticker}: non-finite open position notional")
+                    return None
+                open_notional += abs(n_val)
+            else:
+                raw_qty_pos = pos.get("qty") if pos.get("qty") is not None else pos.get("quantity")
+                if raw_qty_pos is not None:
+                    p_qty = self._safe_finite_float(raw_qty_pos)
+                    if p_qty is None:
+                        print(f"[Risk Manager] Discarding {proposal.ticker}: non-finite open position qty")
+                        return None
+                else:
+                    p_qty = 0.0
+
+                raw_px_pos = pos.get("entry_price") if pos.get("entry_price") is not None else pos.get("current_price")
+                if raw_px_pos is not None:
+                    p_px = self._safe_finite_float(raw_px_pos)
+                    if p_px is None:
+                        print(f"[Risk Manager] Discarding {proposal.ticker}: non-finite open position price")
+                        return None
+                else:
+                    p_px = 0.0
+
+                open_notional += abs(p_qty) * abs(p_px)
+
+        if not math.isfinite(open_notional):
+            return None
+
+        max_trade_notional = resolved_equity * float(self.risk_config.max_leverage_per_trade)
+        remaining_port_notional = max(0.0, resolved_equity * float(self.risk_config.max_portfolio_leverage) - open_notional)
+        allowed_notional = min(max_trade_notional, remaining_port_notional)
+        if not math.isfinite(allowed_notional) or allowed_notional <= 1e-9:
+            print(f"[Risk Manager] Discarding {proposal.ticker}: portfolio leverage capacity exhausted")
+            return None
+
+        capped_qty = min(raw_qty, allowed_notional / entry)
+        if not math.isfinite(capped_qty) or capped_qty <= 0.0:
+            return None
+
+        if self._is_fractional_instrument(target_ticker):
+            if capped_qty >= 1.0:
+                qty = math.floor(capped_qty * 100.0) / 100.0
+            else:
+                qty = math.floor(capped_qty * 10000.0) / 10000.0
+        else:
+            qty = float(math.floor(capped_qty))
+
+        if qty <= 0.0:
+            return None
+
+        actual_dollar_risk = round(qty * per_unit_risk, 2)
+        actual_notional = round(qty * entry, 2)
+
+        # Correlated USD directional risk guard
+        usd_dir = self._resolve_usd_direction(target_ticker, decision)
+        if usd_dir != 0:
+            same_dir_usd_risk = 0.0
+            for pos in positions:
+                pos_sym = str(pos.get("ticker") or pos.get("symbol") or "")
+                pos_act = str(pos.get("action") or pos.get("side") or "BUY")
+                if self._resolve_usd_direction(pos_sym, pos_act) == usd_dir:
+                    raw_pos_risk = pos.get("dollar_risk")
+                    if raw_pos_risk is not None:
+                        pos_risk_val = self._safe_finite_float(raw_pos_risk)
+                        if pos_risk_val is None:
+                            print(f"[Risk Manager] Discarding {proposal.ticker}: non-finite open position dollar_risk")
+                            return None
+                        pos_risk = abs(pos_risk_val)
+                    else:
+                        raw_qty_pos = pos.get("qty") if pos.get("qty") is not None else pos.get("quantity")
+                        if raw_qty_pos is not None:
+                            p_qty = self._safe_finite_float(raw_qty_pos)
+                            if p_qty is None:
+                                print(f"[Risk Manager] Discarding {proposal.ticker}: non-finite open position qty")
+                                return None
+                        else:
+                            p_qty = 0.0
+
+                        raw_entry_pos = pos.get("entry_price")
+                        if raw_entry_pos is not None:
+                            p_entry = self._safe_finite_float(raw_entry_pos)
+                            if p_entry is None:
+                                print(f"[Risk Manager] Discarding {proposal.ticker}: non-finite open position entry_price")
+                                return None
+                        else:
+                            p_entry = 0.0
+
+                        raw_sl_pos = pos.get("stop_loss")
+                        if raw_sl_pos is not None:
+                            p_sl = self._safe_finite_float(raw_sl_pos)
+                            if p_sl is None:
+                                print(f"[Risk Manager] Discarding {proposal.ticker}: non-finite open position stop_loss")
+                                return None
+                        else:
+                            p_sl = p_entry
+
+                        if p_entry > 0.0 and p_sl > 0.0 and p_entry != p_sl:
+                            pos_risk = abs(p_qty) * abs(p_entry - p_sl)
+                        else:
+                            pos_risk = resolved_equity * float(self.risk_config.max_risk_pct)
+                    same_dir_usd_risk += abs(pos_risk)
+
+            max_corr_risk = resolved_equity * float(self.risk_config.max_correlated_usd_risk_pct)
+            if not math.isfinite(same_dir_usd_risk) or same_dir_usd_risk + actual_dollar_risk > max_corr_risk + 1e-6:
+                print(
+                    f"[Risk Manager] Discarding {proposal.ticker}: correlated USD risk "
+                    f"(${same_dir_usd_risk + actual_dollar_risk:,.2f} > ${max_corr_risk:,.2f})"
+                )
+                return None
+
+        tp2 = self._safe_finite_float(getattr(proposal, "take_profit_2", None))
+        tp3 = self._safe_finite_float(getattr(proposal, "take_profit_3", None))
+        tp2_val = tp2 if tp2 is not None else tp1
+        tp3_val = tp3 if tp3 is not None else tp2_val
+
+        broker_sym = self.alpaca_config.broker_symbol_map.get(target_ticker, target_ticker)
         return SizedTradeOrder(
             ticker=proposal.ticker,
-            action="BUY" if proposal.decision == "BUY" else "SELL",
+            action=decision,
             order_type="BRACKET",
             quantity=qty,
-            entry_price=round(proposal.entry_price, 5),
-            stop_loss=round(proposal.stop_loss, 5),
-            take_profit_1=round(proposal.take_profit_1, 5),
-            take_profit_2=round(proposal.take_profit_2, 5),
-            take_profit_3=round(proposal.take_profit_3, 5),
-            dollar_risk=round(dollar_risk, 2),
-            reward_to_risk=proposal.reward_to_risk,
+            entry_price=round(entry, 5),
+            stop_loss=round(stop, 5),
+            take_profit_1=round(tp1, 5),
+            take_profit_2=round(tp2_val, 5),
+            take_profit_3=round(tp3_val, 5),
+            dollar_risk=actual_dollar_risk,
+            reward_to_risk=round(actual_rr, 2),
             why_this_could_fail=proposal.why_this_could_fail,
-            staged_at=datetime.utcnow().isoformat(),
-            status="STAGED"
+            staged_at=datetime.now(timezone.utc).isoformat(),
+            status="STAGED",
+            broker_symbol=broker_sym,
+            notional_value=actual_notional,
         )
 
-    def stage_bracket_orders(self, orders: List[SizedTradeOrder]) -> List[SizedTradeOrder]:
+    @staticmethod
+    def _parse_utc_dt(value: Any) -> Optional[datetime]:
+        if isinstance(value, datetime):
+            dt = value
+        elif isinstance(value, str) and value.strip():
+            try:
+                dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            except ValueError:
+                return None
+        else:
+            return None
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
+    @staticmethod
+    def _resolve_tif(tif_str: str):
+        from alpaca.trading.enums import TimeInForce
+
+        mapping = {
+            "day": TimeInForce.DAY,
+            "gtc": TimeInForce.GTC,
+            "opg": TimeInForce.OPG,
+            "cls": TimeInForce.CLS,
+            "ioc": TimeInForce.IOC,
+            "fok": TimeInForce.FOK,
+        }
+        return mapping.get((tif_str or "day").lower().strip(), TimeInForce.DAY)
+
+    def stage_alpaca_bracket_order(
+        self,
+        order: SizedTradeOrder,
+        dry_run: bool = False,
+        current_price: Optional[float] = None,
+        proxy_price: Optional[float] = None,
+        now_utc: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        """Validate staleness, map spot symbols to broker proxies, and build/submit a bracket order."""
+        # 0a. Action validation BEFORE proxy/symbol branches
+        action_norm = str(getattr(order, "action", "")).upper().strip()
+        if action_norm not in ("BUY", "SELL"):
+            order.status = "REJECTED"
+            return {
+                "ticker": order.ticker,
+                "broker_symbol": None,
+                "status": "REJECTED",
+                "reason": f"Non-actionable or invalid order action '{order.action}'",
+                "payload": None,
+            }
+
+        # 0b. Strict broker_symbol_map validation BEFORE quote checks or order construction
+        orig_sym = str(getattr(order, "ticker", "")).upper().strip()
+        broker_map = {
+            str(k).upper().strip(): str(v).upper().strip()
+            for k, v in (getattr(self.alpaca_config, "broker_symbol_map", None) or {}).items()
+        }
+        if not orig_sym or orig_sym not in broker_map or not broker_map[orig_sym]:
+            order.broker_symbol = None
+            order.status = "REJECTED"
+            return {
+                "ticker": order.ticker,
+                "broker_symbol": None,
+                "status": "REJECTED",
+                "reason": f"Unmapped or unsupported symbol '{orig_sym}' not in broker_symbol_map",
+                "payload": None,
+            }
+        broker_sym = broker_map[orig_sym]
+
+        # 1. Signal age check
+        ref_now = self._parse_utc_dt(now_utc) if now_utc is not None else datetime.now(timezone.utc)
+        staged_dt = self._parse_utc_dt(order.staged_at)
+        if staged_dt is not None and ref_now is not None:
+            age_hours = (ref_now - staged_dt).total_seconds() / 3600.0
+            if age_hours > float(self.risk_config.max_signal_age_hours):
+                order.status = "SKIPPED_STALE"
+                return {
+                    "ticker": order.ticker,
+                    "status": "SKIPPED_STALE",
+                    "reason": f"Signal age {age_hours:.2f}h exceeds max {self.risk_config.max_signal_age_hours:.2f}h",
+                    "payload": None,
+                }
+
+        # 2. Live spot price drift & stop-breach guard
+        if current_price is not None:
+            cp = self._safe_finite_float(current_price)
+            if cp is None or cp <= 0.0:
+                order.status = "SKIPPED_STALE"
+                return {
+                    "ticker": order.ticker,
+                    "status": "SKIPPED_STALE",
+                    "reason": "Non-finite or non-positive current_price",
+                    "payload": None,
+                }
+            chk_entry = self._safe_finite_float(order.entry_price)
+            chk_sl = self._safe_finite_float(order.stop_loss)
+            if chk_entry is None or chk_entry <= 0.0 or chk_sl is None or chk_sl <= 0.0:
+                order.status = "REJECTED"
+                return {
+                    "ticker": order.ticker,
+                    "status": "REJECTED",
+                    "reason": "Non-finite or non-positive order price levels",
+                    "payload": None,
+                }
+            if (action_norm == "BUY" and cp <= chk_sl) or (action_norm == "SELL" and cp >= chk_sl):
+                order.status = "SKIPPED_STALE"
+                return {
+                    "ticker": order.ticker,
+                    "status": "SKIPPED_STALE",
+                    "reason": f"Stop loss {chk_sl} already breached at market price {cp}",
+                    "payload": None,
+                }
+            drift_pct = abs(cp - chk_entry) / max(chk_entry, 1e-9)
+            max_drift = min(
+                float(self.risk_config.max_entry_drift_pct),
+                float(self.alpaca_config.max_price_staleness_pct),
+            )
+            if drift_pct > max_drift:
+                order.status = "SKIPPED_STALE"
+                return {
+                    "ticker": order.ticker,
+                    "status": "SKIPPED_STALE",
+                    "reason": f"Entry drift {drift_pct*100:.2f}% exceeds limit {max_drift*100:.2f}%",
+                    "payload": None,
+                }
+
+        # 3. Broker symbol mapping & crypto bracket check
+        order.broker_symbol = broker_sym
+
+        if "/" in broker_sym or orig_sym == "BTCUSD":
+            order.status = "UNSUPPORTED"
+            return {
+                "ticker": order.ticker,
+                "broker_symbol": broker_sym,
+                "status": "UNSUPPORTED",
+                "reason": f"Alpaca does not support bracket orders for crypto symbol {broker_sym}",
+                "payload": None,
+            }
+
+        # 4. Proxy price validation, scaling (including inverse proxies), & integer equity qty
+        p_px: Optional[float] = None
+        if broker_sym != orig_sym:
+            p_px = self._safe_finite_float(proxy_price)
+            if p_px is None or p_px <= 0.0:
+                order.status = "REJECTED"
+                return {
+                    "ticker": order.ticker,
+                    "broker_symbol": broker_sym,
+                    "status": "REJECTED",
+                    "reason": "Mapped broker symbol requires finite positive proxy_price to avoid spot/ETF price mismatch",
+                    "payload": None,
+                }
+
+        inverse_map = getattr(self.alpaca_config, "inverse_broker_symbols", {"USDJPY": "FXY"}) or {}
+        is_inverse_proxy = (
+            broker_sym != orig_sym
+            and str(inverse_map.get(orig_sym, "")).upper().strip() == broker_sym
+        )
+
+        entry_px = self._safe_finite_float(order.entry_price)
+        sl_px = self._safe_finite_float(order.stop_loss)
+        tp1_px = self._safe_finite_float(order.take_profit_1)
+        dollar_risk = self._safe_finite_float(order.dollar_risk)
+        if (
+            entry_px is None or entry_px <= 0.0
+            or sl_px is None or sl_px <= 0.0
+            or tp1_px is None or tp1_px <= 0.0
+            or dollar_risk is None or dollar_risk <= 0.0
+        ):
+            order.status = "REJECTED"
+            return {
+                "ticker": order.ticker,
+                "broker_symbol": broker_sym,
+                "status": "REJECTED",
+                "reason": "Non-finite or non-positive order price levels or dollar_risk",
+                "payload": None,
+            }
+
+        if broker_sym != orig_sym:
+            assert p_px is not None
+            if is_inverse_proxy:
+                broker_action = "SELL" if action_norm == "BUY" else "BUY"
+                raw_limit = p_px
+                raw_sl = p_px * (entry_px / sl_px)
+                raw_tp = p_px * (entry_px / tp1_px)
+            else:
+                broker_action = action_norm
+                scale = p_px / max(entry_px, 1e-9)
+                raw_limit = entry_px * scale
+                raw_sl = sl_px * scale
+                raw_tp = tp1_px * scale
+            per_share_risk = abs(raw_limit - raw_sl)
+            broker_qty = (
+                int(math.floor(dollar_risk / per_share_risk))
+                if per_share_risk > 1e-9 and math.isfinite(per_share_risk)
+                else 0
+            )
+        else:
+            broker_action = action_norm
+            raw_limit = entry_px
+            raw_sl = sl_px
+            raw_tp = tp1_px
+            qty_val = self._safe_finite_float(order.quantity)
+            broker_qty = int(math.floor(qty_val)) if qty_val is not None and qty_val > 0.0 else 0
+
+        if not (math.isfinite(raw_limit) and math.isfinite(raw_sl) and math.isfinite(raw_tp)):
+            order.status = "REJECTED"
+            return {
+                "ticker": order.ticker,
+                "broker_symbol": broker_sym,
+                "status": "REJECTED",
+                "reason": "Scaled bracket levels are non-finite",
+                "payload": None,
+            }
+
+        decimals = 2 if raw_limit >= 1.0 else 4
+        limit_price = round(raw_limit, decimals)
+        sl_price = round(raw_sl, decimals)
+        tp_price = round(raw_tp, decimals)
+
+        valid_bracket = (
+            broker_qty >= 1
+            and (
+                (broker_action == "BUY" and sl_price < limit_price < tp_price)
+                or (broker_action == "SELL" and tp_price < limit_price < sl_price)
+            )
+        )
+        if not valid_bracket:
+            order.status = "REJECTED"
+            return {
+                "ticker": order.ticker,
+                "broker_symbol": broker_sym,
+                "status": "REJECTED",
+                "reason": f"Invalid equity bracket qty ({broker_qty}) or rounded bracket levels",
+                "payload": None,
+            }
+
+        # 5. Build alpaca-py OrderClass.BRACKET request
+        from alpaca.trading.requests import LimitOrderRequest, MarketOrderRequest, TakeProfitRequest, StopLossRequest
+        from alpaca.trading.enums import OrderSide, OrderClass
+
+        side = OrderSide.BUY if broker_action == "BUY" else OrderSide.SELL
+        tif = self._resolve_tif(self.alpaca_config.order_tif)
+
+        if self.alpaca_config.use_limit_orders:
+            req = LimitOrderRequest(
+                symbol=broker_sym,
+                qty=broker_qty,
+                side=side,
+                time_in_force=tif,
+                limit_price=limit_price,
+                order_class=OrderClass.BRACKET,
+                take_profit=TakeProfitRequest(limit_price=tp_price),
+                stop_loss=StopLossRequest(stop_price=sl_price),
+            )
+        else:
+            req = MarketOrderRequest(
+                symbol=broker_sym,
+                qty=broker_qty,
+                side=side,
+                time_in_force=tif,
+                order_class=OrderClass.BRACKET,
+                take_profit=TakeProfitRequest(limit_price=tp_price),
+                stop_loss=StopLossRequest(stop_price=sl_price),
+            )
+
+        payload = req.model_dump(exclude_none=True, mode="json")
+
+        if dry_run or self.alpaca_client is None:
+            order.status = "SIMULATED"
+            return {
+                "ticker": order.ticker,
+                "broker_symbol": broker_sym,
+                "status": "SIMULATED",
+                "payload": payload,
+                "request": req,
+            }
+
+        try:
+            res = self.alpaca_client.submit_order(order_data=req)
+            order.broker_order_id = str(getattr(res, "id", ""))
+            order.status = "SUBMITTED"
+            print(f"[09:25 Order Staging] Dispatched Alpaca Paper bracket order for {broker_sym} (ID: {order.broker_order_id})")
+            return {
+                "ticker": order.ticker,
+                "broker_symbol": broker_sym,
+                "status": "SUBMITTED",
+                "broker_order_id": order.broker_order_id,
+                "payload": payload,
+                "request": req,
+            }
+        except Exception as e:
+            print(f"[09:25 Order Staging] Notice staging on Alpaca ({e}). Kept as paper staged order.")
+            order.status = "SIMULATED"
+            return {
+                "ticker": order.ticker,
+                "broker_symbol": broker_sym,
+                "status": "SIMULATED",
+                "error": str(e),
+                "payload": payload,
+                "request": req,
+            }
+
+    def stage_bracket_orders(
+        self,
+        orders: List[SizedTradeOrder],
+        dry_run: bool = False,
+        output_file: Optional[Path] = None,
+        output_path: Optional[Path] = None,
+        current_prices: Optional[Dict[str, float]] = None,
+        proxy_prices: Optional[Dict[str, float]] = None,
+    ) -> List[SizedTradeOrder]:
         """Stage or dispatch bracket orders for market open."""
-        cfg = get_config()
-        output_file = cfg.data_dir / "staged_bracket_orders.json"
+        target = output_file or output_path
+        dest = Path(target) if target is not None else self._resolve_data_dir() / "staged_bracket_orders.json"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+
+        cp_map = {str(k).upper().strip(): v for k, v in (current_prices or {}).items()}
+        pp_map = {str(k).upper().strip(): v for k, v in (proxy_prices or {}).items()}
 
         results = []
-        for o in orders:
-            # If Alpaca client is available, stage to Alpaca
-            if self.alpaca_client:
-                try:
-                    from alpaca.trading.requests import MarketOrderRequest, TakeProfitRequest, StopLossRequest
-                    from alpaca.trading.enums import OrderSide, TimeInForce
+        for order in orders:
+            t_key = order.ticker.upper().strip()
+            b_key = str(
+                order.broker_symbol or self.alpaca_config.broker_symbol_map.get(t_key, t_key)
+            ).upper().strip()
+            c_price = cp_map.get(t_key)
+            p_price = pp_map.get(t_key) if t_key in pp_map else pp_map.get(b_key)
+            self.stage_alpaca_bracket_order(
+                order,
+                dry_run=dry_run,
+                current_price=c_price,
+                proxy_price=p_price,
+            )
+            results.append(order)
 
-                    side = OrderSide.BUY if o.action == "BUY" else OrderSide.SELL
-                    req = MarketOrderRequest(
-                        symbol=o.ticker,
-                        qty=o.quantity,
-                        side=side,
-                        time_in_force=TimeInForce.GTC,
-                        take_profit=TakeProfitRequest(limit_price=o.take_profit_1),
-                        stop_loss=StopLossRequest(stop_price=o.stop_loss)
-                    )
-                    res = self.alpaca_client.submit_order(order_data=req)
-                    o.broker_order_id = str(res.id)
-                    o.status = "SUBMITTED"
-                    print(f"[09:25 Order Staging] Dispatched Alpaca Paper bracket order for {o.ticker} (ID: {o.broker_order_id})")
-                except Exception as e:
-                    print(f"[09:25 Order Staging] Notice staging on Alpaca ({e}). Kept as paper staged order.")
-                    o.status = "SIMULATED"
-            else:
-                o.status = "SIMULATED"
-
-            results.append(o)
-
-        # Save to local staged journal
-        with open(output_file, "w", encoding="utf-8") as f:
+        with open(dest, "w", encoding="utf-8") as f:
             json.dump([asdict(o) for o in results], f, indent=2)
 
-        print(f"[09:25 Order Staging] Saved {len(results)} orders to {output_file.name}")
+        print(f"[09:25 Order Staging] Saved {len(results)} orders to {dest.name}")
         return results
 
     def generate_morning_brief(
         self,
         macro: MacroBrief,
-        trades: List[SizedTradeOrder]
+        trades: List[SizedTradeOrder],
+        output_file: Optional[Path] = None,
+        output_path: Optional[Path] = None,
     ) -> str:
         """Format the authoritative 07:30 Morning Brief."""
+        now_utc = datetime.now(timezone.utc)
         lines = []
         lines.append("=" * 70)
         lines.append("☀️ 07:30 QUANTITATIVE DESK MORNING BRIEF")
-        lines.append(f"Timestamp: {datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S UTC')} | Regime: {macro.market_regime}")
+        lines.append(f"Timestamp: {now_utc.strftime('%Y-%m-%d %H:%M:%S UTC')} | Regime: {macro.market_regime}")
         lines.append("=" * 70)
         lines.append("\n🌍 THE WORLD IN 5 LINES:")
-        for h in macro.headline_summary[:5]:
+        for h in (macro.headline_summary or macro.headlines)[:5]:
             lines.append(f"  {h}")
 
         lines.append("\n🎯 TOP VETTED TRADE SETUPS (KRONOS CONSENSUS + 1% RISK SIZING):")
@@ -182,11 +759,40 @@ class RiskAndOrderManager:
 
         brief_text = "\n".join(lines)
 
-        # Save brief to disk
-        cfg = get_config()
-        brief_file = cfg.data_dir / f"morning_brief_{datetime.utcnow().strftime('%Y%m%d')}.txt"
+        target = output_file or output_path
+        brief_file = (
+            Path(target)
+            if target is not None
+            else self._resolve_data_dir() / f"morning_brief_{now_utc.strftime('%Y%m%d')}.txt"
+        )
+        brief_file.parent.mkdir(parents=True, exist_ok=True)
         with open(brief_file, "w", encoding="utf-8") as f:
             f.write(brief_text)
 
         return brief_text
+
+
+def stage_alpaca_bracket_order(
+    order: SizedTradeOrder,
+    dry_run: bool = False,
+    current_price: Optional[float] = None,
+    proxy_price: Optional[float] = None,
+    now_utc: Optional[datetime] = None,
+    risk_config: Optional[RiskConfig] = None,
+    alpaca_config: Optional[AlpacaConfig] = None,
+    use_alpaca_client: bool = True,
+) -> Dict[str, Any]:
+    """Module-level convenience wrapper for staging a single Alpaca bracket order."""
+    manager = RiskAndOrderManager(
+        risk_config=risk_config,
+        alpaca_config=alpaca_config,
+        use_alpaca_client=(use_alpaca_client and not dry_run),
+    )
+    return manager.stage_alpaca_bracket_order(
+        order=order,
+        dry_run=dry_run,
+        current_price=current_price,
+        proxy_price=proxy_price,
+        now_utc=now_utc,
+    )
 
