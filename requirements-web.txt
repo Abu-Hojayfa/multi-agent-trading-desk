@@ -1,0 +1,14 @@
+# Web dashboard only — lightweight subset for Railway/Render deployment
+# Full trading pipeline deps are NOT needed for the read-only dashboard
+
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+pydantic==2.14.2
+python-dotenv==1.2.4
+httpx==0.28.1
+requests==2.34.2
+pandas==3.1.0
+numpy==2.4.6
+alpaca-py==0.44.0
+worldmonitor-sdk==0.1.2
+finnhub-python>=2.4.19

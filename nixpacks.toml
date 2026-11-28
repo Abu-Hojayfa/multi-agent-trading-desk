@@ -1,0 +1,8 @@
+[phases.setup]
+nixPkgs = ["python312"]
+
+[phases.install]
+cmds = ["pip install -r requirements-web.txt"]
+
+[start]
+cmd = "python scripts/run_dashboard.py"
