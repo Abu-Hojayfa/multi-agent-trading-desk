@@ -856,7 +856,7 @@ class DukascopyBacktestEngine:
                 if not allow_overlap and active_trades:
                     continue
                 momentum_hist = df.iloc[max(0, idx - 1600) : idx]
-                mom_sig = self.committee.compute_momentum_signal(momentum_hist)
+                mom_sig = self.committee.compute_momentum_signal(momentum_hist, ticker=symbol)
                 if mom_sig is None or mom_sig["direction"] == 0.0:
                     signals_filtered += 1
                     continue

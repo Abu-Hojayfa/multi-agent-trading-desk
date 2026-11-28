@@ -408,14 +408,22 @@ class TradingCommittee:
 
         return decision, "", rr
 
-    def compute_momentum_signal(self, history_df: Any) -> Optional[Dict[str, float]]:
-        """Compute Daily-ATR Momentum signal (EMA10d/30d/60d + 72h return + 14d daily ATR)."""
+    def _resolve_strategy(self, ticker: str) -> Any:
+        sc = self.strategy_config
+        if sc is not None and hasattr(sc, "for_symbol"):
+            return sc.for_symbol(ticker)
+        return sc
+
+    def compute_momentum_signal(self, history_df: Any, ticker: str = "") -> Optional[Dict[str, float]]:
+        """Compute Daily-ATR Momentum or Donchian Breakout signal per symbol calibration."""
         if history_df is None or len(history_df) < 1440:
             return None
-        sc = self.strategy_config
+        sc = self._resolve_strategy(ticker)
+        signal_mode = str(getattr(sc, "signal_mode", "momentum")).lower()
         lb_bars = int(getattr(sc, "momentum_lookback_bars", 72))
         min_ret = float(getattr(sc, "momentum_min_return_pct", 0.008))
-        if len(history_df) <= lb_bars + 1:
+        breakout_bars = int(getattr(sc, "breakout_lookback_days", 10)) * 24
+        if len(history_df) <= max(lb_bars, breakout_bars) + 1:
             return None
 
         closes = history_df["close"].astype(float)
@@ -445,12 +453,22 @@ class TradingCommittee:
         if not math.isfinite(daily_atr) or daily_atr <= 0.0:
             return None
 
-        if ema10d > ema30d > ema60d and r72 > min_ret:
-            direction = 1.0
-        elif ema10d < ema30d < ema60d and r72 < -min_ret:
-            direction = -1.0
+        if signal_mode == "breakout":
+            ch_high = float(highs.iloc[-breakout_bars - 1 : -1].max())
+            ch_low = float(lows.iloc[-breakout_bars - 1 : -1].min())
+            if c_now > ch_high and ema10d > ema30d:
+                direction = 1.0
+            elif c_now < ch_low and ema10d < ema30d:
+                direction = -1.0
+            else:
+                direction = 0.0
         else:
-            direction = 0.0
+            if ema10d > ema30d > ema60d and r72 > min_ret:
+                direction = 1.0
+            elif ema10d < ema30d < ema60d and r72 < -min_ret:
+                direction = -1.0
+            else:
+                direction = 0.0
 
         return {
             "direction": direction,
@@ -469,9 +487,9 @@ class TradingCommittee:
         forecast: ForecastConsensus,
         history_df: Any,
     ) -> TradeProposal:
-        """Daily-ATR momentum committee synthesis using Kronos as a chaos/extremes filter."""
-        sig = self.compute_momentum_signal(history_df)
-        sc = self.strategy_config
+        """Daily-ATR momentum/breakout committee synthesis using Kronos as a chaos/extremes filter."""
+        sig = self.compute_momentum_signal(history_df, ticker=ticker)
+        sc = self._resolve_strategy(ticker)
         sl_mult = float(getattr(sc, "daily_atr_sl_mult", 1.5))
         rr_target = float(getattr(sc, "momentum_rr_target", 2.2))
         chaos_mult = float(getattr(sc, "kronos_chaos_atr_mult", 4.0))

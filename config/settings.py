@@ -4,8 +4,8 @@ Global configuration loader for the Multi-Agent Quantitative Overnight Pipeline.
 
 import os
 from pathlib import Path
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from dataclasses import dataclass, field, replace
+from typing import Any, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
 
 # Load .env file from project root
@@ -204,12 +204,40 @@ class BacktestConfig:
 @dataclass
 class StrategyConfig:
     use_momentum_override: bool = field(default_factory=lambda: _env_bool("STRATEGY_USE_MOMENTUM_OVERRIDE", True))
+    signal_mode: str = field(default_factory=lambda: _env_str("STRATEGY_SIGNAL_MODE", "momentum").lower())
     momentum_lookback_bars: int = field(default_factory=lambda: _env_int("STRATEGY_MOMENTUM_LOOKBACK_BARS", 72))
     momentum_min_return_pct: float = field(default_factory=lambda: _env_float("STRATEGY_MOMENTUM_MIN_RETURN_PCT", 0.008))
+    breakout_lookback_days: int = field(default_factory=lambda: _env_int("STRATEGY_BREAKOUT_LOOKBACK_DAYS", 10))
     daily_atr_sl_mult: float = field(default_factory=lambda: _env_float("STRATEGY_DAILY_ATR_SL_MULT", 1.5))
     momentum_rr_target: float = field(default_factory=lambda: _env_float("STRATEGY_MOMENTUM_RR_TARGET", 2.2))
     kronos_chaos_atr_mult: float = field(default_factory=lambda: _env_float("STRATEGY_KRONOS_CHAOS_ATR_MULT", 4.0))
     kronos_contrary_veto_pct: float = field(default_factory=lambda: _env_float("STRATEGY_KRONOS_CONTRARY_VETO_PCT", 0.95))
+    symbol_overrides: Dict[str, Dict[str, Any]] = field(
+        default_factory=lambda: {
+            "USDJPY": {
+                "signal_mode": "breakout",
+                "breakout_lookback_days": 10,
+                "daily_atr_sl_mult": 1.5,
+                "momentum_rr_target": 3.0,
+            },
+            "EURUSD": {
+                "signal_mode": "momentum",
+                "momentum_lookback_bars": 48,
+                "momentum_min_return_pct": 0.004,
+                "daily_atr_sl_mult": 1.2,
+                "momentum_rr_target": 2.0,
+            },
+        }
+    )
+
+    def for_symbol(self, symbol: str) -> "StrategyConfig":
+        """Return a StrategyConfig with per-symbol calibrated overrides applied."""
+        sym = str(symbol or "").upper()
+        overrides = self.symbol_overrides.get(sym)
+        if not overrides:
+            return self
+        valid = {k: v for k, v in overrides.items() if hasattr(self, k) and k != "symbol_overrides"}
+        return replace(self, **valid)
 
 
 @dataclass

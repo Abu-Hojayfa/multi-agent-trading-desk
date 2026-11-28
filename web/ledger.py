@@ -10,12 +10,28 @@ from __future__ import annotations
 
 from contextlib import closing
 import json
+import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from config.settings import get_config
+
+
+def _database_url(db_path: Optional[Path] = None) -> Optional[str]:
+    if db_path is not None:
+        return None
+    url = os.getenv("DATABASE_URL", "").strip()
+    if not url:
+        return None
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://") :]
+    return url
+
+
+def _is_postgres(db_path: Optional[Path] = None) -> bool:
+    return _database_url(db_path) is not None
 
 
 def _db_path() -> Path:
@@ -24,11 +40,30 @@ def _db_path() -> Path:
     return cfg.data_dir / "predictions.db"
 
 
-def init_db(db_path: Optional[Path] = None) -> Path:
+def _connect(db_path: Optional[Path] = None):
+    url = _database_url(db_path)
+    if url:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        return psycopg.connect(url, row_factory=dict_row)
     path = db_path or _db_path()
-    with closing(sqlite3.connect(path)) as conn:
-        with conn:
-            conn.execute(
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _q(sql: str, is_pg: bool) -> str:
+    return sql.replace("?", "%s") if is_pg else sql
+
+
+def init_db(db_path: Optional[Path] = None) -> Path:
+    is_pg = _is_postgres(db_path)
+    path = db_path or (_db_path() if not is_pg else Path("postgresql"))
+    pk_def = "SERIAL PRIMARY KEY" if is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+
+    with closing(_connect(db_path)) as conn:
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS pipeline_runs (
                 run_id TEXT PRIMARY KEY,
@@ -41,9 +76,9 @@ def init_db(db_path: Optional[Path] = None) -> Path:
             """
         )
         conn.execute(
-            """
+            f"""
             CREATE TABLE IF NOT EXISTS predictions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {pk_def},
                 run_id TEXT NOT NULL,
                 timestamp_utc TEXT NOT NULL,
                 ticker TEXT NOT NULL,
@@ -86,18 +121,28 @@ def record_pipeline_snapshot(
     db_path: Optional[Path] = None,
 ) -> str:
     """Persist an overnight pipeline run and all ticker predictions."""
-    path = init_db(db_path)
+    is_pg = _is_postgres(db_path)
+    init_db(db_path)
     ts = timestamp_utc or datetime.now(timezone.utc).isoformat()
     run_id = datetime.now(timezone.utc).strftime("run_%Y%m%d_%H%M%S")
     order_by_ticker = {str(o.get("ticker", "")).upper(): o for o in orders}
 
-    with closing(sqlite3.connect(path)) as conn:
+    with closing(_connect(db_path)) as conn:
         conn.execute(
-            """
-            INSERT OR REPLACE INTO pipeline_runs
-            (run_id, timestamp_utc, market_regime, geopolitical_risk_score, headlines_json, brief_text)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
+            _q(
+                """
+                INSERT INTO pipeline_runs
+                (run_id, timestamp_utc, market_regime, geopolitical_risk_score, headlines_json, brief_text)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id) DO UPDATE SET
+                    timestamp_utc = excluded.timestamp_utc,
+                    market_regime = excluded.market_regime,
+                    geopolitical_risk_score = excluded.geopolitical_risk_score,
+                    headlines_json = excluded.headlines_json,
+                    brief_text = excluded.brief_text
+                """,
+                is_pg,
+            ),
             (run_id, ts, market_regime, float(geopolitical_risk_score), json.dumps(headlines), brief_text),
         )
         for fc in forecasts:
@@ -105,14 +150,17 @@ def record_pipeline_snapshot(
             ord_item = order_by_ticker.get(tkr, {})
             decision = str(ord_item.get("action") or ("HOLD" if not fc.get("passes_filter") else "HOLD"))
             conn.execute(
-                """
-                INSERT INTO predictions (
-                    run_id, timestamp_utc, ticker, horizon_hours, predicted_direction,
-                    consensus_score, passes_filter, expected_return_pct,
-                    p10_price, p50_price, p90_price, decision,
-                    entry_price, stop_loss, tp1, tp2, tp3, why_this_could_fail, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
+                _q(
+                    """
+                    INSERT INTO predictions (
+                        run_id, timestamp_utc, ticker, horizon_hours, predicted_direction,
+                        consensus_score, passes_filter, expected_return_pct,
+                        p10_price, p50_price, p90_price, decision,
+                        entry_price, stop_loss, tp1, tp2, tp3, why_this_could_fail, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    is_pg,
+                ),
                 (
                     run_id,
                     ts,
@@ -140,11 +188,11 @@ def record_pipeline_snapshot(
 
 
 def list_runs(limit: int = 10, db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
-    path = init_db(db_path)
-    with closing(sqlite3.connect(path)) as conn:
-        conn.row_factory = sqlite3.Row
+    is_pg = _is_postgres(db_path)
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn:
         rows = conn.execute(
-            "SELECT * FROM pipeline_runs ORDER BY timestamp_utc DESC LIMIT ?", (int(limit),)
+            _q("SELECT * FROM pipeline_runs ORDER BY timestamp_utc DESC LIMIT ?", is_pg), (int(limit),)
         ).fetchall()
     out = []
     for r in rows:
@@ -158,17 +206,17 @@ def list_runs(limit: int = 10, db_path: Optional[Path] = None) -> List[Dict[str,
 
 
 def list_predictions(limit: int = 200, ticker: Optional[str] = None, db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
-    path = init_db(db_path)
-    with closing(sqlite3.connect(path)) as conn:
-        conn.row_factory = sqlite3.Row
+    is_pg = _is_postgres(db_path)
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn:
         if ticker:
             rows = conn.execute(
-                "SELECT * FROM predictions WHERE ticker = ? ORDER BY timestamp_utc DESC, id DESC LIMIT ?",
+                _q("SELECT * FROM predictions WHERE ticker = ? ORDER BY timestamp_utc DESC, id DESC LIMIT ?", is_pg),
                 (ticker.upper(), int(limit)),
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT * FROM predictions ORDER BY timestamp_utc DESC, id DESC LIMIT ?",
+                _q("SELECT * FROM predictions ORDER BY timestamp_utc DESC, id DESC LIMIT ?", is_pg),
                 (int(limit),),
             ).fetchall()
     return [dict(r) for r in rows]
@@ -181,12 +229,12 @@ def resolve_pending_predictions(db_path: Optional[Path] = None) -> int:
     """
     from modules.backtester.data_loader import SYMBOL_TO_DUKASCOPY, load_historical_data
 
-    path = init_db(db_path)
+    is_pg = _is_postgres(db_path)
+    init_db(db_path)
     now = datetime.now(timezone.utc)
     resolved_count = 0
 
-    with closing(sqlite3.connect(path)) as conn:
-        conn.row_factory = sqlite3.Row
+    with closing(_connect(db_path)) as conn:
         pending = conn.execute(
             "SELECT * FROM predictions WHERE status = 'STAGED' AND decision IN ('BUY', 'SELL')"
         ).fetchall()
@@ -247,15 +295,18 @@ def resolve_pending_predictions(db_path: Optional[Path] = None) -> int:
 
             pnl_pct = ((exit_price - entry) / entry * 100.0) if action == "BUY" else ((entry - exit_price) / entry * 100.0)
             conn.execute(
-                """
-                UPDATE predictions
-                SET status = 'RESOLVED',
-                    actual_exit_price = ?,
-                    actual_outcome = ?,
-                    realized_pnl = ?,
-                    resolved_at_utc = ?
-                WHERE id = ?
-                """,
+                _q(
+                    """
+                    UPDATE predictions
+                    SET status = 'RESOLVED',
+                        actual_exit_price = ?,
+                        actual_outcome = ?,
+                        realized_pnl = ?,
+                        resolved_at_utc = ?
+                    WHERE id = ?
+                    """,
+                    is_pg,
+                ),
                 (round(exit_price, 5), outcome, round(pnl_pct, 4), now.isoformat(), row["id"]),
             )
             resolved_count += 1
