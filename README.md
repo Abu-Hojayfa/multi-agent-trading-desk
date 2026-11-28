@@ -1,44 +1,45 @@
 # Multi-Agent Trading Desk
 
-An autonomous overnight quantitative trading and research pipeline combining global macro intelligence, candlestick foundation-model forecasting, adversarial committee deliberation, strict mathematical risk management, and broker-staged bracket execution.
+An autonomous overnight quantitative research and paper-execution pipeline combining causal macro intelligence, candlestick foundation-model tail-risk filtering, structured committee deliberation, and mathematical risk sizing.
 
 ---
 
-## Architecture Overview
+## Architecture
 
 ```mermaid
 flowchart TD
-    Scout["01:00 World Monitor Scout<br/>Macro Regime & News Catalysts"] --> Forecaster["02:00 Kronos Forecaster<br/>Monte Carlo Chaos & Tail-Risk Filter"]
-    Forecaster --> Committee["03:00 TradingAgents Committee<br/>Daily-ATR Momentum + Bull/Bear Debate"]
-    Committee -.->|"Momentum / Chaos Veto"| Cash["No Trade / Capital Preservation"]
-    Committee --> Risk["05:00 Risk Manager<br/>1% Sizing, 1:2.2 R:R & DD Cooldown"]
-    Risk --> Brief["07:30 Morning Brief & Web Ledger<br/>Prediction vs. Reality Snapshot"]
+    Scout["01:00 Macro Scout<br/>Regime & Catalyst Classification"] --> Forecaster["02:00 Kronos Forecaster<br/>Monte Carlo Chaos & Tail-Risk Filter"]
+    Forecaster --> Committee["03:00 Trading Committee<br/>Daily-ATR Momentum + Adversarial Debate"]
+    Committee -.->|"Momentum / Chaos Veto"| Cash["Cash Allocation"]
+    Committee --> Risk["05:00 Risk Manager<br/>1% Equity Risk, R:R >= 2.0, DD Cooldown"]
+    Risk --> Brief["07:30 Morning Brief & Web Ledger<br/>Live Desk & Prediction History"]
     Brief --> Exec["09:25 Execution Desk<br/>Alpaca Paper Bracket Orders"]
 ```
 
-### Core Components
+### Subsystems
 
-| Subsystem | Module | Role |
+| Component | Module | Responsibility |
 | :--- | :--- | :--- |
-| **World Monitor Scout** | [`modules/world_monitor/scout.py`](modules/world_monitor/scout.py) | Aggregates macro headlines via World Monitor SDK, Finnhub, and RSS feeds to classify overnight market regime and geopolitical risk (strictly causal in backtesting). |
-| **Kronos Forecaster** | [`modules/kronos_engine/forecaster.py`](modules/kronos_engine/forecaster.py) | Runs KV-cached autoregressive Monte Carlo trajectory sampling with `NeoQuasar/Kronos-base` for chaos/tail-risk filtering and quantile targets. |
-| **Trading Committee** | [`modules/trading_agents/committee.py`](modules/trading_agents/committee.py) | Combines Daily-ATR Momentum (`EMA10d/30d/60d` + 72h momentum) with Bull vs. Bear deliberation, Kronos chaos vetoes, and invalidation levels. |
-| **Risk & Execution Desk** | [`modules/execution/risk_and_order.py`](modules/execution/risk_and_order.py) | Enforces 1% equity risk sizing, leverage/correlation caps, drawdown circuit breaker with cooldown recovery, morning brief generation, and Alpaca Paper bracket orders. |
-| **Dukascopy Backtester** | [`modules/backtester/dukascopy_engine.py`](modules/backtester/dukascopy_engine.py) | Unified parity simulator with dual BID+ASK Dukascopy V1 data, next-bar execution, spread/slippage/commission/swap modeling, and daily MTM metrics. |
-| **Validation Suite** | [`modules/backtester/validation.py`](modules/backtester/validation.py) | Non-overlapping 3Y IS / 2Y OOS split verification, 1,000-sim bootstrap Monte Carlo, 1x–5x cost stress testing, and regime breakdown. |
-| **Live Web Dashboard** | [`web/app.py`](web/app.py) | FastAPI + SQLite Prediction vs. Reality ledger serving real-time overnight calls, historical outcome resolution, and validation telemetry. |
+| **Macro Scout** | [`modules/world_monitor/scout.py`](modules/world_monitor/scout.py) | Aggregates macro feeds (World Monitor SDK, Finnhub, RSS) to classify market regime and geopolitical risk; strictly causal in backtests. |
+| **Kronos Forecaster** | [`modules/kronos_engine/forecaster.py`](modules/kronos_engine/forecaster.py) | Autoregressive KV-cached Monte Carlo sampling (`NeoQuasar/Kronos-base`) used for path-spread chaos vetoes and quantile targets. |
+| **Trading Committee** | [`modules/trading_agents/committee.py`](modules/trading_agents/committee.py) | Evaluates per-symbol Daily-ATR Momentum or Donchian Breakout signals (`StrategyConfig.for_symbol`) with Bull/Bear thesis synthesis. |
+| **Risk & Execution** | [`modules/execution/risk_and_order.py`](modules/execution/risk_and_order.py) | Enforces 1% equity risk sizing, leverage/correlation caps, 10% drawdown cooldown recovery, and Alpaca Paper bracket order staging. |
+| **Backtest Engine** | [`modules/backtester/dukascopy_engine.py`](modules/backtester/dukascopy_engine.py) | Dual BID+ASK Dukascopy V1 simulator with next-bar execution, spread, slippage, commission, overnight swaps, and daily MTM tracking. |
+| **Validation Suite** | [`modules/backtester/validation.py`](modules/backtester/validation.py) | Non-overlapping 3Y in-sample / 2Y frozen out-of-sample evaluation, 1,000-simulation bootstrap Monte Carlo, and 1x–5x cost stress tests. |
+| **Web Dashboard** | [`web/app.py`](web/app.py) | FastAPI server with Live Desk (`/`) and History & Backtest (`/history`) views backed by MongoDB, PostgreSQL, or SQLite. |
 
-See [`AGENTS.md`](AGENTS.md) for the full agent specification, ablation evidence, decision rules, and operational schedule.
+For agent personas, mathematical rules, and ablation logs, see [`AGENTS.md`](AGENTS.md).
 
 ---
 
-## 5-Year Quantitative Validation (XAU/USD)
+## 5-Year Quantitative Validation
 
-Evaluated on 5 years of hourly Dukascopy V1 BID+ASK data with realistic spread, slippage, commission, and overnight swap costs (`eval_hour_utc=13`, `max_holding_bars=360`, 1,000-simulation bootstrap Monte Carlo):
+Evaluated on hourly Dukascopy V1 BID+ASK data (`2021-11` to `2026-11`) with realistic spread, slippage, commission, and swap costs (`eval_hour_utc=13`, `max_holding_bars=360`, 1,000-sim bootstrap Monte Carlo).
 
-| Metric | Kronos-Only (3Y IS) | Kronos-Only (2Y OOS) | **Upgraded Momentum + Kronos (3Y IS)** | **Upgraded Momentum + Kronos (2Y OOS)** |
+### XAU/USD Ablation & Out-of-Sample Results
+
+| Metric | Kronos-Only (3Y IS) | Kronos-Only (2Y OOS) | Momentum + Kronos (3Y IS) | Momentum + Kronos (2Y OOS) |
 | :--- | :---: | :---: | :---: | :---: |
-| **Window** | 2021-11 – 2024-10 | 2024-11 – 2026-11 | 2021-11 – 2024-10 | 2024-11 – 2026-11 |
 | **Trades Executed** | 39 | 42 | 69 | 48 |
 | **Win Rate** | 33.33% | 33.33% | 47.83% | **60.42%** |
 | **Profit Factor** | 0.33 | 0.49 | **1.43** | **2.57** |
@@ -48,171 +49,112 @@ Evaluated on 5 years of hourly Dukascopy V1 BID+ASK data with realistic spread, 
 | **MC P(Negative Return)** | — | 97.0% | 8.7% | **0.2%** |
 | **MC 95% Tail DD** | — | 17.9% | 13.44% | **7.87%** |
 
-- **Cost Stress Resilience (2Y OOS XAUUSD)**: Remains profitable at **5.0x transaction costs** (PF **1.76**, Net **+\$19,933**, MaxDD **5.93%**).
+- **Transaction Cost Stress (XAU/USD 2Y OOS)**: Remains profitable at **5.0x costs** (PF **1.76**, Net **+\$19,933**, MaxDD **5.93%**).
 
-### Cross-Asset Validation Summary
+### Cross-Asset Baseline Comparison (Pre-Calibration)
 
 | Asset | Window | Trades | Win Rate | Profit Factor | Net PnL | Max DD | MC P(Neg) |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **XAUUSD** | IS 3Y | 69 | 47.83% | **1.43** | **+\$14,931** | 7.08% | 8.7% |
-| **XAUUSD** | OOS 2Y | 48 | **60.42%** | **2.57** | **+\$33,009** | **4.94%** | **0.2%** |
-| **EURUSD** | IS 3Y | 50 | 54.00% | 1.37 | +\$8,277 | 4.20% | 19.0% |
-| **EURUSD** | OOS 2Y | 23 | 47.83% | 1.00 | -\$18 | 5.00% | 49.6% |
-| **USDJPY** | IS 3Y | — | — | 0.90 | -\$3,439 | — | — |
-| **USDJPY** | OOS 2Y | — | — | 0.68 | -\$5,870 | — | 81.9% |
+| **XAUUSD** | IS 3Y / OOS 2Y | 69 / 48 | 47.83% / 60.42% | 1.43 / **2.57** | +\$14,931 / **+\$33,009** | 7.08% / 4.94% | 8.7% / **0.2%** |
+| **EURUSD** | IS 3Y / OOS 2Y | 50 / 23 | 54.00% / 47.83% | 1.37 / 1.00 | +\$8,277 / -\$18 | 4.20% / 5.00% | 19.0% / 49.6% |
+| **USDJPY** | IS 3Y / OOS 2Y | — | — | 0.90 / 0.68 | -\$3,439 / -\$5,870 | — | — / 81.9% |
 
-**Key findings:**
-- **XAUUSD is the primary validated instrument.** The Daily-ATR Momentum parameters were calibrated on gold and show exceptional OOS generalisation (PF 2.57, MC P(Neg) 0.2%).
-- **EURUSD IS shows promise** (PF 1.37, 54% WR) but OOS degrades to breakeven (PF 1.00). EURUSD requires narrower ATR multipliers or a mean-reversion entry overlay — the gold trend-following params overfit to gold's regime.
-- **USDJPY requires a dedicated breakout + trailing-stop strategy.** Applying XAUUSD momentum params directly produces consistent losses. Per-symbol `StrategyConfig` overrides are on the roadmap.
+`StrategyConfig.for_symbol()` in [`config/settings.py`](config/settings.py) provides per-symbol calibration overrides (`USDJPY` Donchian 10-day breakout with `3.0R` target; `EURUSD` tighter `48h` momentum and `1.2x` ATR stop).
 
 ---
 
-## Repository Layout
-
-```text
-.
-├── AGENTS.md                        # Agent personas, protocols, and daily cadence
-├── config/
-│   └── settings.py                  # Typed environment & pipeline configuration
-├── modules/
-│   ├── world_monitor/scout.py       # 01:00 Macro & geopolitical scout
-│   ├── kronos_engine/forecaster.py  # 02:00 Kronos foundation model forecaster
-│   ├── trading_agents/committee.py  # 03:00 Momentum + Bull vs. Bear committee
-│   ├── execution/risk_and_order.py  # 05:00–09:25 Risk sizing, brief & Alpaca orders
-│   └── backtester/
-│       ├── data_loader.py           # Dukascopy V1 BID+ASK loader & UTC cache
-│       ├── dukascopy_engine.py      # Unified parity backtester
-│       └── validation.py            # IS/OOS split, Monte Carlo & cost stress
-├── web/
-│   ├── app.py                       # FastAPI Prediction vs. Reality server
-│   ├── ledger.py                    # SQLite snapshot & outcome resolver
-│   └── templates/index.html         # Live dashboard UI
-├── scripts/
-│   ├── verify_environment.py        # Dependency, model, and API diagnostics
-│   ├── fetch_historical_data.py     # 5-year Dukascopy V1 historical downloader
-│   ├── run_pipeline.py              # Single-pass overnight pipeline runner
-│   ├── schedule_pipeline.py         # Scheduled 24/7 overnight desk runner
-│   ├── run_validation_suite.py      # 5Y IS/OOS + 1,000-sim Monte Carlo CLI
-│   ├── run_dashboard.py             # FastAPI dashboard launcher
-│   ├── backtest_gold.py             # Extended XAU/USD backtest runner
-│   ├── test_dukascopy_backtest.py   # General instrument Dukascopy backtester
-│   └── test_historical_events.py    # Historical volatility event replay
-└── tests/                           # Unit, parity, dashboard & 4-tier E2E suite
-```
-
----
-
-## Setup & Installation
+## Quick Start
 
 ### 1. Prerequisites
 - Python **3.11+**
-- Git
-- External vendor repositories cloned into `vendor/` (excluded from version control):
+- External model/agent repositories cloned into `vendor/` (gitignored):
   ```powershell
   git clone https://github.com/shiyu-coder/Kronos.git vendor/Kronos
   git clone https://github.com/TauricResearch/TradingAgents.git vendor/TradingAgents
   ```
-- Install dependencies into `.venv` (via `uv` or `pip`), including `torch`, `einops`, `safetensors`, `huggingface_hub`, `dukascopy-python`, `alpaca-py`, `langchain-google-genai`, `langchain-anthropic`, `langgraph`, `stockstats`, `yfinance`, and `python-dotenv`.
+- Copy [`.env.example`](.env.example) to `.env` and set only the credentials you need:
+  ```powershell
+  Copy-Item .env.example .env
+  ```
+- Verify environment:
+  ```powershell
+  .\.venv\Scripts\python.exe scripts/verify_environment.py
+  ```
 
-### 2. Configure Environment Variables
-Copy `.env.example` to `.env` and populate only the credentials you need (`.env` is gitignored):
+### 2. Run Commands
 
 ```powershell
-Copy-Item .env.example .env
-```
-
-Key settings in [`.env.example`](.env.example):
-- **LLM Committee**: `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, or `OLLAMA_BASE_URL`
-- **Macro Intelligence**: `FINNHUB_API_KEY` and optional `WORLDMONITOR_API_KEY` (falls back to open RSS)
-- **Paper Execution**: `ALPACA_API_KEY` & `ALPACA_SECRET_KEY` (`ALPACA_PAPER=true`)
-- **Model Weights**: `HF_TOKEN` (optional, speeds up `NeoQuasar/Kronos-base` download)
-
-### 3. Verify Environment
-```powershell
-.\.venv\Scripts\python.exe scripts/verify_environment.py
-```
-
----
-
-## Usage
-
-### Run the Live / Paper Pipeline (Single Run)
-```powershell
+# Single-pass overnight pipeline
 .\.venv\Scripts\python.exe scripts/run_pipeline.py --tickers EURUSD GBPUSD USDJPY XAUUSD SPY --sample-count 100
-```
 
-### Run the Scheduled Overnight Desk
-Maps the automated daily cadence (`01:00` Scout $\to$ `02:00` Forecaster $\to$ `03:00` Committee $\to$ `05:00` Risk $\to$ `07:30` Brief $\to$ `09:25` Staging):
-```powershell
+# Scheduled daily cadence (01:00 -> 09:25)
 .\.venv\Scripts\python.exe scripts/schedule_pipeline.py --run-now
-```
 
-### Run the Live Prediction vs. Reality Dashboard
-```powershell
+# Local web dashboard (Live Desk at / and History & Backtest at /history)
 .\.venv\Scripts\python.exe scripts/run_dashboard.py --host 127.0.0.1 --port 8000
-```
-Open `http://127.0.0.1:8000` to view live overnight market regime calls, staged blueprints, and resolved Prediction vs. Reality accuracy.
 
-### Run Multi-Year Validation & Monte Carlo Suite
-```powershell
+# 5-year IS/OOS validation + 1,000-sim Monte Carlo
 .\.venv\Scripts\python.exe scripts/run_validation_suite.py --symbol XAUUSD --sample-count 20 --pred-len 12 --n-simulations 1000
-```
 
-### Run Dukascopy Backtests
-```powershell
-# Extended XAU/USD walk-forward evaluation
-.\.venv\Scripts\python.exe scripts/backtest_gold.py --days 90 --step-bars 24 --sample-count 20 --pred-len 12
-
-# Historical macro shock event replay
-.\.venv\Scripts\python.exe scripts/test_historical_events.py --event 2
-```
-
-### Run Tests
-```powershell
+# Test suite
 .\.venv\Scripts\python.exe -m pytest tests/
 ```
 
 ---
 
-## 🌐 Deploying the Dashboard (Public URL)
+## Web Dashboard & Deployment
 
-The FastAPI dashboard can be hosted for free on [Railway](https://railway.app) or [Render](https://render.com) — the repo already contains the deployment config files.
+[`web/ledger.py`](web/ledger.py) automatically selects persistence in priority order:
+1. **MongoDB** (`MONGODB_URI` or `MONGO_URL`, optional `MONGODB_DB`)
+2. **PostgreSQL** (`DATABASE_URL`)
+3. **SQLite** (local fallback at `data/predictions.db`)
 
-### Railway (Recommended — ~2 min setup)
+### Railway / Render Setup
+Pre-configured via [`railway.toml`](railway.toml), [`nixpacks.toml`](nixpacks.toml), [`render.yaml`](render.yaml), [`Procfile`](Procfile), and lightweight [`requirements-web.txt`](requirements-web.txt).
 
-1. Go to [railway.app](https://railway.app) → **New Project → Deploy from GitHub repo**
-2. Select `Abu-Hojayfa/multi-agent-trading-desk` — Railway auto-detects `railway.toml` + `nixpacks.toml`
-3. In **Variables** tab, add:
+1. Connect `Abu-Hojayfa/multi-agent-trading-desk` in Railway or Render.
+2. Add environment variables: `ALPACA_API_KEY`, `ALPACA_SECRET_KEY`, `ALPACA_PAPER=true`, `FINNHUB_API_KEY`, and `MONGODB_URI` (or `DATABASE_URL`).
+3. Generate a public domain; `/api/health` is configured as the health check.
 
-   | Variable | Value |
-   |---|---|
-   | `ALPACA_API_KEY` | your paper API key |
-   | `ALPACA_SECRET_KEY` | your paper secret |
-   | `ALPACA_PAPER` | `true` |
-   | `FINNHUB_API_KEY` | your Finnhub key |
-   | `WORLDMONITOR_API_KEY` | your World Monitor key |
+### HTTP Endpoints
 
-4. Click **Deploy** → get a public URL like `https://multi-agent-trading-desk.up.railway.app`
+| Route | Description |
+| :--- | :--- |
+| `/` | Live Desk (macro regime, overnight headlines, next signals, morning brief) |
+| `/history` | History & Backtest (Prediction vs. Reality ledger and multi-year validation) |
+| `/api/health` | Service health check |
+| `/api/overview` | Latest run snapshot, staged setups, and live statistics |
+| `/api/predictions` | Prediction ledger records (`?ticker=...&limit=...`) |
+| `/api/resolve` | `POST` endpoint to resolve matured predictions against market bars |
+| `/api/validation` | Multi-year validation JSON payload |
 
-The `PORT` environment variable is injected automatically; `run_dashboard.py` reads it.
+---
 
-### Render (Alternative)
+## Repository Structure
 
-Same steps — `render.yaml` is pre-configured. Note: Render's free tier sleeps after 15 min of inactivity.
-
-### Available Endpoints
-
-| Path | Description |
-|---|---|
-| `/` | Live dark-themed dashboard |
-| `/api/health` | Health check (`{"status":"ok"}`) |
-| `/api/overview` | Latest run, staged orders, win rate |
-| `/api/predictions` | Full Prediction vs. Reality ledger |
-| `/api/validation` | Backtest validation telemetry |
+```text
+.
+├── AGENTS.md                        # Agent specifications, ablation evidence, and cadence
+├── config/settings.py               # Typed configuration & per-symbol StrategyConfig
+├── modules/
+│   ├── world_monitor/scout.py       # Macro & geopolitical regime classifier
+│   ├── kronos_engine/forecaster.py  # KV-cached Kronos Monte Carlo forecaster
+│   ├── trading_agents/committee.py  # Momentum / Breakout + Bull/Bear committee
+│   ├── execution/risk_and_order.py  # Risk sizing, morning brief & Alpaca Paper execution
+│   └── backtester/
+│       ├── data_loader.py           # Dukascopy V1 BID+ASK loader & UTC cache
+│       ├── dukascopy_engine.py      # Parity backtest simulator
+│       └── validation.py            # IS/OOS, Monte Carlo & cost stress runner
+├── web/
+│   ├── app.py                       # FastAPI server
+│   ├── ledger.py                    # MongoDB / PostgreSQL / SQLite ledger
+│   └── templates/index.html         # Live Desk & History UI
+├── scripts/                         # CLI runners for pipeline, dashboard & validation
+└── tests/                           # Unit, parity, dashboard & 4-tier E2E test suite
+```
 
 ---
 
 ## Disclaimer
 
-This software is for quantitative research, historical simulation, and **paper trading** evaluation only. Nothing in this repository constitutes financial advice or a recommendation for live capital deployment.
+This software is intended strictly for quantitative research, historical simulation, and **paper trading** evaluation. Nothing in this repository constitutes financial advice or a recommendation for live capital deployment.
