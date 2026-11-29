@@ -243,8 +243,15 @@ All configuration is typed in [`config/settings.py`](config/settings.py) and dri
 Pre-configured via [`railway.toml`](railway.toml), [`nixpacks.toml`](nixpacks.toml), [`render.yaml`](render.yaml), [`Procfile`](Procfile), and the lightweight [`requirements-web.txt`](requirements-web.txt).
 
 1. Connect `Abu-Hojayfa/multi-agent-trading-desk` in Railway or Render.
-2. Add environment variables: `ALPACA_API_KEY`, `ALPACA_SECRET_KEY`, `ALPACA_PAPER=true`, `FINNHUB_API_KEY`, and `MONGODB_URI` (or `DATABASE_URL`).
+2. Add environment variables: `MONGODB_URI`, `MONGODB_DB=trading_desk` (or `DATABASE_URL`).
 3. Generate a public domain; `/api/health` is configured as the health check.
+
+### Autonomous Cloud Analyzer (GitHub Actions)
+[`.github/workflows/daily_pipeline.yml`](.github/workflows/daily_pipeline.yml) runs `scripts/run_pipeline.py` (with full Kronos weights on 7 GB free GitHub runners) Monday–Friday at **13:00 UTC** and writes directly to MongoDB so Railway stays lightweight and up to date without a local PC.
+
+Add these in **GitHub Repo → Settings → Secrets and variables → Actions**:
+- Required for cloud persistence: `MONGODB_URI`, `MONGODB_DB` (`trading_desk`)
+- Optional execution & data keys: `ALPACA_API_KEY`, `ALPACA_SECRET_KEY`, `ALPACA_PAPER` (`true`), `FINNHUB_API_KEY`, `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`
 
 > **Deployment note:** `scripts/run_dashboard.py` reads the platform-assigned `PORT` from the environment itself. Do **not** append `--port $PORT` to the start command — Railway executes the start command without a shell, so `$PORT` would be passed literally and crash the argument parser.
 

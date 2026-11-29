@@ -1,0 +1,64 @@
+name: Daily Overnight Trading Pipeline
+
+on:
+  schedule:
+    # 13:00 UTC Monday-Friday (London/NY overlap, matching eval_hour_utc=13)
+    - cron: "0 13 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      sample_count:
+        description: "Kronos Monte Carlo paths per ticker"
+        required: false
+        default: "50"
+
+jobs:
+  analyze-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: requirements-pipeline.txt
+
+      - name: Clone vendor dependencies (Kronos & TradingAgents)
+        run: |
+          mkdir -p vendor
+          git clone --depth 1 https://github.com/shiyu-coder/Kronos.git vendor/Kronos
+          git clone --depth 1 https://github.com/TauricResearch/TradingAgents.git vendor/TradingAgents
+
+      - name: Install CPU pipeline dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-pipeline.txt
+
+      - name: Cache Hugging Face Kronos weights
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-kronos-v1
+
+      - name: Run Quantitative Pipeline & Record to MongoDB
+        env:
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          MONGODB_DB: ${{ secrets.MONGODB_DB || 'trading_desk' }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          ALPACA_PAPER: ${{ secrets.ALPACA_PAPER || 'true' }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          WORLDMONITOR_API_KEY: ${{ secrets.WORLDMONITOR_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          TRADINGAGENTS_LLM_PROVIDER: ${{ secrets.TRADINGAGENTS_LLM_PROVIDER || 'anthropic' }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          SAMPLES="${{ github.event.inputs.sample_count || '50' }}"
+          python scripts/run_pipeline.py --tickers XAUUSD EURUSD GBPUSD USDJPY SPY QQQ NVDA --sample-count "$SAMPLES"
+          python -c "from web.ledger import resolve_pending_predictions; print('Resolved matured predictions:', resolve_pending_predictions())"
