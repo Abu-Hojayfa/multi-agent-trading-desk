@@ -64,10 +64,12 @@ jobs:
           python scripts/run_pipeline.py \
             --tickers XAUUSD EURUSD GBPUSD USDJPY SPY QQQ NVDA \
             --sample-count "$SAMPLES"
-          python -c "
-import sys
-sys.path.insert(0, '.')
-from web.ledger import resolve_pending_predictions
-resolved = resolve_pending_predictions()
-print(f'Resolved matured predictions: {resolved}')
-"
+          python scripts/resolve_predictions.py
+
+      - name: Upload morning brief artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: morning-brief-${{ github.run_id }}
+          path: data/morning_brief_*.txt
+          if-no-files-found: ignore
