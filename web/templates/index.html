@@ -467,6 +467,25 @@
     .stat-box .sb-label { font-family: var(--mono); font-size: 9.5px; letter-spacing: .09em; color: var(--text-faint); text-transform: uppercase; }
     .stat-box .sb-val { font-family: var(--mono); font-size: 16px; font-weight: 600; margin-top: 1px; }
 
+    .val-tabs { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); background: var(--panel-alt); scrollbar-width: none; }
+    .val-tabs::-webkit-scrollbar { display: none; }
+    .val-tab {
+      flex-shrink: 0;
+      padding: 7px 16px;
+      background: transparent;
+      border: none;
+      border-right: 1px solid var(--line-soft);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: .06em;
+      color: var(--text-faint);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .val-tab:hover { color: var(--text); background: var(--row-hover); }
+    .val-tab.active { color: var(--text); background: var(--panel); box-shadow: inset 0 -2px 0 var(--amber); }
+
     .val-grid { display: grid; grid-template-columns: repeat(3, 1fr); }
     .val-col { padding: 10px 12px; border-right: 1px solid var(--line-soft); }
     .val-col:last-child { border-right: none; }
@@ -759,7 +778,7 @@
         <h2 class="panel-title">Validation Tearsheet — 5Y Dukascopy BID+ASK</h2>
         <span id="val-meta" class="panel-meta">—</span>
       </div>
-      <div id="val-sym-tabs" style="display:flex;overflow-x:auto;border-bottom:1px solid var(--border);"></div>
+      <div id="val-sym-tabs" class="val-tabs"></div>
       <div id="val-content"><div class="empty">LOADING VALIDATION…</div></div>
     </section>
   </div>
@@ -1359,166 +1378,146 @@
     function kvRows(obj, rows) {
       return rows.map(([label, val, cls]) => `<div class="kv"><span class="kv-k">${label}</span><span class="kv-v ${cls || ""}">${val}</span></div>`).join("");
     }
-    /* ───── multi-pair validation ───── */
-    let _allValidations = {}, _valSymbol = null;
+    /* ================= validation (multi-symbol) ================= */
+    let _allValidations = {};
+    let _valSymbol = "";
 
-    function _n(v, dec=2) {
-      if (v === null || v === undefined || isNaN(Number(v))) return "\u2014";
-      return Number(v).toLocaleString("en-US",{minimumFractionDigits:dec,maximumFractionDigits:dec});
+    function valSymbols() {
+      return Object.keys(_allValidations).sort((a, b) =>
+        a === "XAUUSD" ? -1 : b === "XAUUSD" ? 1 : a.localeCompare(b));
     }
-    function _pfColor(pf) {
-      return Number(pf) >= 1.5 ? "var(--bull)" : Number(pf) >= 1.0 ? "var(--accent)" : "var(--bear)";
-    }
-    function _kv(k, v_) {
-      return `<div class="kv-row"><span class="kv-k">${k}</span><span class="kv-v">${v_}</span></div>`;
-    }
-
-    function renderSymTabs(symbols) {
-      const el = document.getElementById("val-sym-tabs");
+    function renderSymTabs() {
+      const el = $("val-sym-tabs");
       if (!el) return;
-      el.innerHTML = symbols.map(sym => {
-        const active = sym === _valSymbol;
-        return `<button onclick="switchValSym('${sym}')"
-          style="flex-shrink:0;padding:9px 20px;border:none;border-bottom:2px solid ${active?"var(--accent)":"transparent"};
-          background:transparent;color:${active?"var(--fg)":"var(--muted)"};
-          font-family:var(--mono);font-size:12px;font-weight:600;cursor:pointer;
-          transition:color 140ms,border-color 140ms;white-space:nowrap;" id="vsym-${sym}">${sym}</button>`;
+      el.innerHTML = valSymbols().map((sym) => {
+        const pf = ((_allValidations[sym] || {}).out_of_sample || {}).profit_factor;
+        return `<button type="button" class="val-tab ${sym === _valSymbol ? "active" : ""}" onclick="switchValSym('${esc(sym)}')">${esc(sym)}${pf != null ? ` · <span class="${Number(pf) >= 1 ? "up" : "down"}">PF ${fmtNum(pf, 2)}</span>` : ""}</button>`;
       }).join("");
     }
-
     function switchValSym(sym) {
+      if (!_allValidations[sym]) return;
       _valSymbol = sym;
-      renderSymTabs(Object.keys(_allValidations));
+      renderSymTabs();
       renderValidation(_allValidations[sym]);
     }
-
     async function loadValidation() {
-      const box = document.getElementById("val-content");
-      const metaEl = document.getElementById("val-meta");
+      const box = $("val-content");
       try {
         const res = await fetch("/api/validations");
         const data = await res.json();
         if (!data.available || !data.validations || !Object.keys(data.validations).length) {
-          if (metaEl) metaEl.textContent = "UNAVAILABLE";
-          box.innerHTML = `<div class="empty">NO VALIDATION DATA — RUN scripts/run_validation_suite.py</div>`;
-          return;
+          throw new Error("multi-symbol validation unavailable");
         }
         _allValidations = data.validations;
-        const syms = data.symbols;
-        _valSymbol = syms.includes("XAUUSD") ? "XAUUSD" : syms[0];
-        renderSymTabs(syms);
+        const syms = valSymbols();
+        if (!_valSymbol || !_allValidations[_valSymbol]) {
+          _valSymbol = syms.includes("XAUUSD") ? "XAUUSD" : syms[0];
+        }
+        renderSymTabs();
         renderValidation(_allValidations[_valSymbol]);
-      } catch(e) {
-        box.innerHTML = `<div class="empty">ERROR: ${e.message}</div>`;
+      } catch (e) {
+        /* Fall back to the legacy single-symbol endpoint. */
+        try {
+          const res = await fetch("/api/validation");
+          const data = await res.json();
+          if (!data.available || !data.validation) throw new Error("unavailable");
+          const v = data.validation;
+          const sym = String(v.symbol || "XAUUSD").toUpperCase();
+          _allValidations = { [sym]: v };
+          _valSymbol = sym;
+          renderSymTabs();
+          renderValidation(v);
+        } catch (e2) {
+          $("val-meta").textContent = "UNAVAILABLE";
+          box.innerHTML = `<div class="empty">NO VALIDATION REPORT — RUN scripts/run_validation_suite.py</div>`;
+        }
       }
     }
-
     function renderValidation(v) {
-      const box = document.getElementById("val-content");
-      const metaEl = document.getElementById("val-meta");
-      if (!v) { box.innerHTML = `<div class="empty">NO DATA FOR THIS SYMBOL</div>`; return; }
-
-      const is  = v.in_sample || {}, oos = v.out_of_sample || {};
-      const mc  = (v.monte_carlo && v.monte_carlo.out_of_sample) || v.monte_carlo || {};
-      const stress  = (v.cost_stress && v.cost_stress.out_of_sample) || {};
+      const box = $("val-content");
+      if (!v) {
+        box.innerHTML = `<div class="empty">NO DATA FOR THIS SYMBOL</div>`;
+        return;
+      }
+      const is = v.in_sample || {}, oos = v.out_of_sample || {};
+      const mc = (v.monte_carlo && v.monte_carlo.out_of_sample) || v.monte_carlo || {};
+      const stress = (v.cost_stress && v.cost_stress.out_of_sample) || {};
       const regimes = (v.regime_breakdown && v.regime_breakdown.out_of_sample) || {};
+      const sens = Array.isArray(v.parameter_sensitivity) ? v.parameter_sensitivity : [];
 
-      if (metaEl) metaEl.textContent = `${v.symbol||"—"} \u00b7 ${(v.generated_at_utc||"").slice(0,10)}`;
+      $("val-meta").textContent =
+        `${v.symbol || _valSymbol || "—"} · ${String(v.generated_at_utc || "").slice(0, 10)} · FROZEN OOS`;
 
-      const oosPf = Number(oos.profit_factor || 0);
-      const oosGood = oosPf >= 1.0;
-
-      function col3(label, d, range) {
-        const pf = Number(d.profit_factor || 0);
-        const pnl = Number(d.total_pnl_dollars || 0);
-        return `<div style="padding:18px 20px;border-right:1px solid var(--border);">
-          <div style="font-size:11px;font-weight:700;color:var(--accent);margin-bottom:12px;">
-            ${label} <span style="color:var(--muted);font-weight:400">(${range})</span>
-          </div>
-          <div class="kv-list">
-            ${_kv("Trades Executed", d.trades_executed ?? "\u2014")}
-            ${_kv("Win Rate", _n(d.win_rate_pct,2)+"%")}
-            ${_kv("Profit Factor", `<span style="color:${_pfColor(pf)}">${_n(pf,2)}</span>`)}
-            ${_kv("Net PnL", `<span style="color:${pnl>=0?"var(--bull)":"var(--bear)"}">${pnl>=0?"+":""}$${_n(pnl,0)}</span>`)}
-            ${_kv("Max Drawdown", _n(d.max_drawdown_pct,2)+"%")}
-            ${_kv("Sharpe Ratio", _n(d.sharpe_ratio,2))}
-          </div>
-        </div>`;
-      }
-
-      function mcCol(mc) {
-        const pneg = Number(mc.prob_negative_return || 0);
-        const pnegColor = pneg < 0.1 ? "var(--bull)" : pneg < 0.3 ? "var(--accent)" : "var(--bear)";
-        return `<div style="padding:18px 20px;">
-          <div style="font-size:11px;font-weight:700;color:var(--accent);margin-bottom:12px;">
-            MONTE CARLO <span style="color:var(--muted);font-weight:400">(${mc.n_simulations||1000} sims \u00b7 OOS)</span>
-          </div>
-          <div class="kv-list">
-            ${_kv("P(Negative Return)", `<span style="color:${pnegColor}">${_n(pneg*100,1)}%</span>`)}
-            ${_kv("Return P05/P50/P95", `${_n(mc.return_p05_pct,1)}% / ${_n(mc.return_p50_pct,1)}% / ${_n(mc.return_p95_pct,1)}%`)}
-            ${_kv("Profit Factor P05/P50", `${_n(mc.pf_p05,2)} / ${_n(mc.pf_p50,2)}`)}
-            ${_kv("Drawdown P50/P95/P99", `${_n(mc.dd_50_pct,1)}% / ${_n(mc.dd_95_pct,1)}% / ${_n(mc.dd_99_pct,1)}%`)}
-            ${_kv("Sharpe P05/P50", `${_n(mc.sharpe_p05,2)} / ${_n(mc.sharpe_p50,2)}`)}
-          </div>
-        </div>`;
-      }
-
-      const summaryHtml = `
-        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;border-bottom:1px solid var(--border);">
-          ${col3("IN-SAMPLE", is, `${is.start_date||"2021"} \u2192 ${is.end_date||"2024"}`)}
-          ${col3("FROZEN OOS", oos, `${oos.start_date||"2024"} \u2192 ${oos.end_date||"2026"}`)}
-          ${mcCol(mc)}
-        </div>`;
-
-      const tradeLog = oos.trade_log || [];
-      const equityHtml = buildEquitySvg(tradeLog);
-
-      const stressRows = Object.keys(stress).sort((a,b)=>Number(a)-Number(b)).map(k => {
-        const r = stress[k]; const pf = Number(r.profit_factor||0);
-        const pnl = Number(r.net_pnl||0);
-        return `<tr>
-          <td class="num">${_n(r.multiplier||k,1)}\u00d7</td>
-          <td class="num">${r.trades??'\u2014'}</td>
-          <td class="num">${_n(r.win_rate_pct,2)}%</td>
-          <td class="num" style="color:${_pfColor(pf)}">${_n(pf,2)}</td>
-          <td class="num" style="color:${pnl>=0?'var(--bull)':'var(--bear)'}">$${_n(pnl,0)}</td>
-          <td class="num">${_n(r.max_drawdown_pct,2)}%</td>
-          <td class="num">${_n(r.sharpe_ratio,2)}</td>
-        </tr>`;
+      const pnlStr = (n) => (Number(n) >= 0 ? "+$" : "−$") + fmtNum(Math.abs(Number(n) || 0), 0);
+      const stressRows = Object.keys(stress).sort((a, b) => Number(a) - Number(b)).map((k) => {
+        const r = stress[k];
+        return `<tr><td class="num">${Number(r.multiplier || k).toFixed(1)}×</td><td class="num">${r.trades ?? "—"}</td>
+          <td class="num">${fmtNum(r.win_rate_pct, 1)}%</td><td class="num">${fmtNum(r.profit_factor, 2)}</td>
+          <td class="num ${Number(r.net_pnl) >= 0 ? "up" : "down"}">${pnlStr(r.net_pnl)}</td>
+          <td class="num">${fmtNum(r.max_drawdown_pct, 2)}%</td><td class="num">${fmtNum(r.sharpe_ratio, 2)}</td></tr>`;
       }).join("");
-
-      const regimeRows = Object.entries(regimes).map(([regime, rd]) => {
-        if (!rd || typeof rd !== "object") return "";
-        const pf = Number(rd.profit_factor||0);
-        const pnl = Number(rd.net_pnl_dollars||rd.net_pnl||0);
-        return `<tr>
-          <td style="color:var(--fg)">${regime}</td>
-          <td class="num">${rd.trades??'\u2014'}</td>
-          <td class="num">${_n(rd.win_rate_pct,1)}%</td>
-          <td class="num" style="color:${_pfColor(pf)}">${_n(pf,2)}</td>
-          <td class="num" style="color:${pnl>=0?'var(--bull)':'var(--bear)'}">$${_n(pnl,0)}</td>
-        </tr>`;
+      const regimeRows = Object.keys(regimes).map((name) => {
+        const r = regimes[name];
+        return `<tr><td>${esc(name)}</td><td class="num">${r.trades}</td><td class="num">${fmtNum(r.win_rate_pct, 1)}%</td>
+          <td class="num">${fmtNum(r.profit_factor, 2)}</td><td class="num ${Number(r.net_pnl) >= 0 ? "up" : "down"}">${pnlStr(r.net_pnl)}</td></tr>`;
       }).join("");
+      const sensRows = sens.filter((r) => r.trades > 0).map((r) => `<tr>
+          <td class="num">${fmtNum(Number(r.consensus_threshold) * 100, 0)}%</td><td class="num">${fmtNum(r.min_reward_to_risk, 1)}</td>
+          <td class="num">${r.trades}</td><td class="num">${fmtNum(r.win_rate_pct, 1)}%</td><td class="num">${fmtNum(r.profit_factor, 2)}</td>
+          <td class="num ${Number(r.net_pnl) >= 0 ? "up" : "down"}">${pnlStr(r.net_pnl)}</td></tr>`).join("");
 
-      box.innerHTML = summaryHtml + equityHtml + `
-        <div style="padding:14px 20px;border-top:1px solid var(--border);border-bottom:1px solid var(--border);background:rgba(0,0,0,0.25);">
-          <span style="font-size:12px;font-weight:700;color:var(--fg)">OOS COST STRESS TEST
-          <span style="color:var(--muted);font-weight:400">(1\u00d7 \u2013 5\u00d7 spread / slippage / commission)</span></span>
+      const funnelMax = Math.max(oos.signals_evaluated || 1, 1);
+      const funnel = [
+        ["Signals evaluated", oos.signals_evaluated],
+        ["Filtered by Kronos chaos", oos.signals_filtered_by_kronos],
+        ["Vetoed by committee", oos.signals_vetoed_by_committee],
+        ["Rejected by risk", oos.signals_rejected_by_risk],
+        ["Trades executed", oos.trades_executed],
+      ].filter(([, n]) => n != null);
+      const funnelHtml = funnel.map(([label, n]) => `
+        <div style="display:grid;grid-template-columns:170px 1fr 52px;gap:10px;align-items:center;padding:3px 0;">
+          <span class="dim" style="font-size:12px;">${label}</span>
+          <span style="height:10px;background:var(--line-soft);position:relative;"><span style="position:absolute;left:0;top:0;bottom:0;width:${Math.max(1.5, (n / funnelMax) * 100)}%;background:${label === "Trades executed" ? "var(--up-dim)" : "var(--blue)"};opacity:.75;"></span></span>
+          <span class="num" style="text-align:right;">${n}</span>
+        </div>`).join("");
+
+      box.innerHTML = `
+        <div class="val-grid">
+          <div class="val-col"><div class="val-col-title">In-Sample · ${esc(is.start_date || "")} → ${esc(is.end_date || "")}</div>
+            ${kvRows(is, [
+              ["Trades", is.trades_executed ?? "—"], ["Win rate", fmtNum(is.win_rate_pct, 2) + "%"],
+              ["Profit factor", fmtNum(is.profit_factor, 2)], ["Net PnL", pnlStr(is.total_pnl_dollars)],
+              ["Max drawdown", fmtNum(is.max_drawdown_pct, 2) + "%"], ["Sharpe", fmtNum(is.sharpe_ratio, 2)],
+            ])}</div>
+          <div class="val-col"><div class="val-col-title">Out-of-Sample · ${esc(oos.start_date || "")} → ${esc(oos.end_date || "")}</div>
+            ${kvRows(oos, [
+              ["Trades", oos.trades_executed ?? "—"], ["Win rate", fmtNum(oos.win_rate_pct, 2) + "%", "up"],
+              ["Profit factor", fmtNum(oos.profit_factor, 2), "up"], ["Net PnL", pnlStr(oos.total_pnl_dollars), "up"],
+              ["Max drawdown", fmtNum(oos.max_drawdown_pct, 2) + "%"], ["Sharpe / Sortino", fmtNum(oos.sharpe_ratio, 2) + " / " + fmtNum(oos.sortino_ratio, 2)],
+              ["Transaction costs", "$" + fmtNum(oos.total_transaction_costs, 0)],
+            ])}</div>
+          <div class="val-col"><div class="val-col-title">Monte Carlo · ${mc.n_simulations || 1000} sims (OOS)</div>
+            ${kvRows(mc, [
+              ["P(negative return)", fmtNum((Number(mc.prob_negative_return) || 0) * 100, 1) + "%", "up"],
+              ["Return P05 / P50 / P95", `${fmtNum(mc.return_p05_pct, 1)}% / ${fmtNum(mc.return_p50_pct, 1)}% / ${fmtNum(mc.return_p95_pct, 1)}%`],
+              ["Profit factor P05 / P50", `${fmtNum(mc.pf_p05, 2)} / ${fmtNum(mc.pf_p50, 2)}`],
+              ["Drawdown P50 / P95 / P99", `${fmtNum(mc.dd_50_pct, 1)}% / ${fmtNum(mc.dd_95_pct, 1)}% / ${fmtNum(mc.dd_99_pct, 1)}%`],
+              ["Sharpe P05 / P50", `${fmtNum(mc.sharpe_p05, 2)} / ${fmtNum(mc.sharpe_p50, 2)}`],
+            ])}</div>
         </div>
-        <div class="tbl-wrap"><table>
-          <thead><tr><th>Multiplier</th><th>Trades</th><th>Win Rate</th><th>Profit Factor</th><th>Net PnL</th><th>Max DD</th><th>Sharpe</th></tr></thead>
-          <tbody>${stressRows || '<tr><td colspan="7" class="empty">No cost stress data</td></tr>'}</tbody>
-        </table></div>
-        ${regimeRows ? `
-        <div style="padding:14px 20px;border-top:1px solid var(--border);border-bottom:1px solid var(--border);background:rgba(0,0,0,0.25);">
-          <span style="font-size:12px;font-weight:700;color:var(--fg)">OOS REGIME BREAKDOWN</span>
-        </div>
-        <div class="tbl-wrap"><table>
-          <thead><tr><th>Regime</th><th>Trades</th><th>Win Rate</th><th>Profit Factor</th><th>Net PnL</th></tr></thead>
-          <tbody>${regimeRows}</tbody>
-        </table></div>` : ""}`;
+        ${buildEquitySvg(oos)}
+        <div class="panel-head" style="border-top:1px solid var(--line);"><h3 class="panel-title">Signal Funnel — OOS</h3><span class="panel-meta">WHERE SIGNALS DIE</span></div>
+        <div class="panel-body">${funnelHtml || '<span class="faint">No funnel data.</span>'}</div>
+        <div class="panel-head" style="border-top:1px solid var(--line);"><h3 class="panel-title">OOS by Regime</h3></div>
+        <div class="table-wrap"><table><thead><tr><th>Regime</th><th class="num">Trades</th><th class="num">Win Rate</th><th class="num">Profit Factor</th><th class="num">Net PnL</th></tr></thead>
+        <tbody>${regimeRows || '<tr><td colspan="5" class="empty">NO REGIME DATA</td></tr>'}</tbody></table></div>
+        <div class="panel-head" style="border-top:1px solid var(--line);"><h3 class="panel-title">Cost Stress — OOS</h3><span class="panel-meta">SPREAD / SLIPPAGE / COMMISSION MULTIPLIER</span></div>
+        <div class="table-wrap"><table><thead><tr><th class="num">Cost ×</th><th class="num">Trades</th><th class="num">Win Rate</th><th class="num">Profit Factor</th><th class="num">Net PnL</th><th class="num">Max DD</th><th class="num">Sharpe</th></tr></thead>
+        <tbody>${stressRows || '<tr><td colspan="7" class="empty">NO STRESS DATA</td></tr>'}</tbody></table></div>
+        ${sensRows ? `<div class="panel-head" style="border-top:1px solid var(--line);"><h3 class="panel-title">Parameter Sensitivity</h3><span class="panel-meta">CONSENSUS GATE × MIN R:R</span></div>
+        <div class="table-wrap"><table><thead><tr><th class="num">Gate</th><th class="num">Min R:R</th><th class="num">Trades</th><th class="num">Win Rate</th><th class="num">Profit Factor</th><th class="num">Net PnL</th></tr></thead>
+        <tbody>${sensRows}</tbody></table></div>` : ""}`;
     }
-
 
     async function refreshAll(manual) {
       const btn = $("btn-sync");
