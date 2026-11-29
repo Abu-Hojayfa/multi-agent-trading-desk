@@ -237,6 +237,24 @@ All configuration is typed in [`config/settings.py`](config/settings.py) and dri
 
 **Live Dashboard:** [https://web-production-f34859ff.up.railway.app/](https://web-production-f34859ff.up.railway.app/)
 
+The dashboard is a single-file terminal UI (`web/templates/index.html`, no build step, no framework) styled after real desk software — Bloomberg / TWS / TradingView conventions: flat black panels, hairline borders, square tags, dense tabular numbers, and colour only where it carries meaning (long / short / warning / selected).
+
+**Live Desk (`/`)**
+
+- **Signal tape + status strip** — last ledger signal per symbol, regime, segmented geopolitical-risk meter, total staged risk, run age (flagged stale past 24h).
+- **Watchlist rail** — per-symbol direction, Kronos consensus bar with the pass-gate tick, decision, and resolved win rate; clicking a symbol filters the blotter, ladder and ledger.
+- **Order blotter + price ladder** — staged brackets, with the selected order's stop / entry / TP1–TP3 drawn to scale, risk and reward distances, and its recorded "why this could fail" note.
+- **Sessions & pipeline rail** — live cash-session clocks (New York, London, Tokyo, Sydney, Dhaka DSE) and the 01:00 → 09:25 ET overnight pipeline with done / next state read off the New York clock.
+- **Desk exposure** — staged count, total and largest $ risk, long/short split.
+- **Morning brief & macro wire** — copy the brief or save it as Markdown.
+
+**Ledger / Validation (`/history`)**
+
+- **Prediction vs. Reality ledger** — full-text search, symbol/status filters, sortable columns, click-to-expand records (Kronos P10/P50/P90 band, expected return, all targets, invalidation note), CSV export, and computed statistics for the filtered set: win rate, expectancy, profit factor, net PnL %, current streak.
+- **Validation tearsheet** — IS / frozen OOS / Monte Carlo panels, daily-MTM equity curve with drawdown ticks, the OOS signal funnel (evaluated → Kronos-filtered → committee-vetoed → risk-rejected → executed), OOS results by regime, cost-stress table, and parameter sensitivity.
+
+Auto-refresh runs every 30s (toggle in the top bar). Keyboard: `1` desk, `2` ledger, `R` sync, `/` search.
+
 [`web/ledger.py`](web/ledger.py) automatically selects persistence in priority order:
 
 1. **MongoDB** (`MONGODB_URI` or `MONGO_URL`, optional `MONGODB_DB`)
@@ -265,7 +283,7 @@ Add these in **GitHub Repo → Settings → Secrets and variables → Actions**:
 | Route | Description |
 | :--- | :--- |
 | `/` | Live Desk (macro regime, overnight headlines, next signals, morning brief) |
-| `/history` | History & Backtest (Prediction vs. Reality ledger and multi-year validation) |
+| `/history` | Ledger / Validation (Prediction vs. Reality ledger and multi-year validation tearsheet) |
 | `/api/health` | Service health check |
 | `/api/overview` | Latest run snapshot, staged setups, and live statistics |
 | `/api/predictions` | Prediction ledger records (`?ticker=...&limit=...`) |
