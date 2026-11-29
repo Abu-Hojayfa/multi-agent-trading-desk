@@ -9,6 +9,9 @@
 ![Tests](https://img.shields.io/badge/Tests-164%20passing-brightgreen)
 ![Mode](https://img.shields.io/badge/Mode-Paper%20Trading%20Only-orange)
 ![Data](https://img.shields.io/badge/Backtest%20Data-Dukascopy%20BID%2BASK%20·%205%20Years-blue)
+[![Live Dashboard](https://img.shields.io/badge/Live%20Dashboard-Railway-0B0D0E?logo=railway&logoColor=white)](https://web-production-f34859ff.up.railway.app/)
+
+**Live Dashboard:** https://web-production-f34859ff.up.railway.app/
 
 </div>
 
@@ -231,6 +234,8 @@ All configuration is typed in [`config/settings.py`](config/settings.py) and dri
 ---
 
 ## Web Dashboard & Deployment
+
+**Live Dashboard:** [https://web-production-f34859ff.up.railway.app/](https://web-production-f34859ff.up.railway.app/)
 
 [`web/ledger.py`](web/ledger.py) automatically selects persistence in priority order:
 
