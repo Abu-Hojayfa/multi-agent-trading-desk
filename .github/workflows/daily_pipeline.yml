@@ -14,7 +14,7 @@ on:
 jobs:
   analyze-and-publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 90
 
     steps:
       - name: Checkout repository
@@ -33,24 +33,25 @@ jobs:
           git clone --depth 1 https://github.com/shiyu-coder/Kronos.git vendor/Kronos
           git clone --depth 1 https://github.com/TauricResearch/TradingAgents.git vendor/TradingAgents
 
-      - name: Install CPU pipeline dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-pipeline.txt
-
       - name: Cache Hugging Face Kronos weights
         uses: actions/cache@v4
         with:
           path: ~/.cache/huggingface
           key: hf-kronos-v1
 
+      - name: Install CPU pipeline dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --timeout 300 -r requirements-pipeline.txt
+
       - name: Run Quantitative Pipeline & Record to MongoDB
         env:
+          PYTHONPATH: ${{ github.workspace }}
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
           MONGODB_DB: ${{ secrets.MONGODB_DB || 'trading_desk' }}
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
-          ALPACA_PAPER: ${{ secrets.ALPACA_PAPER || 'true' }}
+          ALPACA_PAPER: "true"
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
           WORLDMONITOR_API_KEY: ${{ secrets.WORLDMONITOR_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -60,5 +61,13 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           SAMPLES="${{ github.event.inputs.sample_count || '50' }}"
-          python scripts/run_pipeline.py --tickers XAUUSD EURUSD GBPUSD USDJPY SPY QQQ NVDA --sample-count "$SAMPLES"
-          python -c "from web.ledger import resolve_pending_predictions; print('Resolved matured predictions:', resolve_pending_predictions())"
+          python scripts/run_pipeline.py \
+            --tickers XAUUSD EURUSD GBPUSD USDJPY SPY QQQ NVDA \
+            --sample-count "$SAMPLES"
+          python -c "
+import sys
+sys.path.insert(0, '.')
+from web.ledger import resolve_pending_predictions
+resolved = resolve_pending_predictions()
+print(f'Resolved matured predictions: {resolved}')
+"

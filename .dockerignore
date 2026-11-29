@@ -1,0 +1,14 @@
+.venv/
+.git/
+vendor/
+data/historical/
+data/forecast_cache/
+data/*.csv
+data/*.csv.gz
+data/*.npy
+data/*.db
+__pycache__/
+*.pyc
+.env
+.pytest_cache/
+tests/
