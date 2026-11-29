@@ -23,6 +23,21 @@ def _mongo_uri(db_path: Optional[Path] = None) -> Optional[str]:
     if db_path is not None:
         return None
     uri = (os.getenv("MONGODB_URI") or os.getenv("MONGO_URL") or "").strip()
+    # Handle accidental KEY=value copy-paste into secret/env fields
+    for prefix in ("MONGODB_URI=", "MONGO_URL="):
+        if uri.startswith(prefix):
+            uri = uri[len(prefix):].strip()
+    # Strip surrounding quotes that users sometimes accidentally include
+    if len(uri) >= 2 and uri[0] in ('"', "'") and uri[-1] == uri[0]:
+        uri = uri[1:-1].strip()
+    # Validate scheme — fall back to SQLite if URI is malformed
+    if uri and not (uri.startswith("mongodb://") or uri.startswith("mongodb+srv://")):
+        import logging as _log
+        _log.getLogger(__name__).warning(
+            "MONGODB_URI does not start with 'mongodb://' or 'mongodb+srv://' "
+            "(got: %.40r...). Falling back to SQLite.", uri
+        )
+        return None
     return uri or None
 
 
