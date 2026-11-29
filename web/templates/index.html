@@ -3,31 +3,34 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Multi-Agent Trading Desk — Institutional Overnight Terminal</title>
+  <title>Multi-Agent Trading Desk — Live Desk &amp; Ledger</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg-canvas: #070B14;
-      --bg-surface: #0B1120;
-      --bg-elevated: #111A2E;
-      --bg-hover: #16223B;
-      --border-hairline: rgba(148, 163, 184, 0.15);
-      --border-strong: rgba(148, 163, 184, 0.30);
+      --bg-canvas: #080D1A;
+      --bg-surface: #0E1629;
+      --bg-elevated: #141F38;
+      --bg-hover: #1A2847;
+      --border-subtle: rgba(148, 163, 184, 0.13);
+      --border-strong: rgba(148, 163, 184, 0.25);
       --text-primary: #F1F5F9;
       --text-secondary: #CBD5E1;
-      --text-muted: #7B8CA6;
+      --text-muted: #8496B0;
       --accent-amber: #F59E0B;
-      --accent-amber-tint: rgba(245, 158, 11, 0.14);
+      --accent-amber-soft: rgba(245, 158, 11, 0.14);
       --bull: #10B981;
-      --bull-tint: rgba(16, 185, 129, 0.14);
+      --bull-soft: rgba(16, 185, 129, 0.14);
       --bear: #F43F5E;
-      --bear-tint: rgba(244, 63, 94, 0.14);
+      --bear-soft: rgba(244, 63, 94, 0.14);
       --info: #38BDF8;
-      --info-tint: rgba(56, 189, 248, 0.14);
-      --font-sans: 'IBM Plex Sans', sans-serif;
+      --info-soft: rgba(56, 189, 248, 0.14);
+      --font-sans: 'Plus Jakarta Sans', sans-serif;
       --font-mono: 'JetBrains Mono', monospace;
+      --radius-lg: 10px;
+      --radius-md: 6px;
+      --radius-pill: 999px;
       --ease: cubic-bezier(0.2, 0.0, 0.2, 1);
     }
 
@@ -42,7 +45,7 @@
       color: var(--text-primary);
       font-family: var(--font-sans);
       font-size: 14px;
-      line-height: 1.5;
+      line-height: 1.55;
       -webkit-font-smoothing: antialiased;
       min-height: 100vh;
     }
@@ -52,21 +55,21 @@
       font-variant-numeric: tabular-nums;
     }
 
-    /* Top Command Bar */
+    /* Top Navigation */
     .topbar {
       position: sticky;
       top: 0;
       z-index: 40;
-      background: rgba(7, 11, 20, 0.94);
-      backdrop-filter: blur(10px);
-      border-bottom: 1px solid var(--border-hairline);
+      background: rgba(8, 13, 26, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border-subtle);
     }
 
     .topbar-inner {
-      max-width: 1480px;
+      max-width: 1440px;
       margin: 0 auto;
       padding: 0 24px;
-      height: 56px;
+      height: 64px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -81,10 +84,11 @@
     }
 
     .brand-mark {
-      width: 28px;
-      height: 28px;
-      border: 1px solid var(--accent-amber);
-      background: var(--accent-amber-tint);
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-md);
+      background: var(--accent-amber-soft);
+      border: 1px solid rgba(245, 158, 11, 0.35);
       color: var(--accent-amber);
       display: grid;
       place-items: center;
@@ -92,46 +96,38 @@
     }
 
     .brand-title {
-      font-size: 13px;
+      font-size: 15px;
       font-weight: 700;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
+      letter-spacing: -0.01em;
       color: var(--text-primary);
-      white-space: nowrap;
-    }
-
-    .brand-sub {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--text-muted);
-      border-left: 1px solid var(--border-hairline);
-      padding-left: 12px;
       white-space: nowrap;
     }
 
     .nav-tabs {
       display: flex;
       align-items: center;
-      height: 56px;
-      gap: 4px;
+      gap: 6px;
+      background: var(--bg-surface);
+      padding: 4px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
     }
 
     .nav-tab {
-      height: 56px;
-      padding: 0 16px;
+      padding: 6px 14px;
+      border-radius: 4px;
       background: transparent;
       border: none;
-      border-bottom: 2px solid transparent;
       color: var(--text-muted);
       font-family: var(--font-sans);
       font-size: 13px;
       font-weight: 600;
-      letter-spacing: 0.02em;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      transition: color 160ms var(--ease), border-color 160ms var(--ease);
+      gap: 7px;
+      transition: color 160ms var(--ease), background-color 160ms var(--ease);
+      white-space: nowrap;
     }
 
     .nav-tab:hover {
@@ -139,41 +135,114 @@
     }
 
     .nav-tab.active {
+      background: var(--bg-elevated);
       color: var(--text-primary);
-      border-bottom-color: var(--accent-amber);
+      box-shadow: 0 1px 2px rgba(2, 6, 23, 0.35);
     }
 
-    .topbar-actions {
+    .topbar-right {
       display: flex;
       align-items: center;
       gap: 10px;
     }
 
-    .utc-clock {
+    /* Dual Market Clock */
+    .clock-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 5px 10px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+    }
+
+    .clock-group {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.2;
+    }
+
+    .clock-label {
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .clock-val {
       font-family: var(--font-mono);
       font-size: 12px;
-      color: var(--text-secondary);
-      padding: 4px 10px;
-      background: var(--bg-surface);
-      border: 1px solid var(--border-hairline);
+      font-weight: 600;
+      color: var(--text-primary);
       white-space: nowrap;
+    }
+
+    .clock-divider {
+      width: 1px;
+      height: 22px;
+      background: var(--border-subtle);
+    }
+
+    .dot-live {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--bull);
+      display: inline-block;
+    }
+
+    .dot-closed {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent-amber);
+      display: inline-block;
+    }
+
+    .fmt-toggle {
+      display: inline-flex;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      border-radius: 4px;
+      padding: 2px;
+    }
+
+    .fmt-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 3px;
+      cursor: pointer;
+      transition: background-color 150ms var(--ease), color 150ms var(--ease);
+    }
+
+    .fmt-btn.active {
+      background: var(--bg-elevated);
+      color: var(--text-primary);
     }
 
     .btn {
       height: 34px;
-      padding: 0 12px;
+      padding: 0 13px;
+      border-radius: var(--radius-md);
       border: 1px solid var(--border-strong);
       background: var(--bg-surface);
       color: var(--text-primary);
       font-family: var(--font-sans);
-      font-size: 12px;
+      font-size: 12.5px;
       font-weight: 600;
-      letter-spacing: 0.02em;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      transition: background-color 160ms var(--ease), border-color 160ms var(--ease);
+      transition: background-color 160ms var(--ease), border-color 160ms var(--ease), transform 100ms var(--ease);
       white-space: nowrap;
     }
 
@@ -182,15 +251,19 @@
       border-color: var(--text-muted);
     }
 
-    .btn:focus-visible, .nav-tab:focus-visible, select:focus-visible {
+    .btn:active {
+      transform: translateY(1px);
+    }
+
+    .btn:focus-visible, .nav-tab:focus-visible, .fmt-btn:focus-visible, select:focus-visible {
       outline: 2px solid var(--accent-amber);
-      outline-offset: -2px;
+      outline-offset: 1px;
     }
 
     .btn-primary {
       background: var(--accent-amber);
       border-color: var(--accent-amber);
-      color: #070B14;
+      color: #080D1A;
     }
 
     .btn-primary:hover {
@@ -205,42 +278,50 @@
 
     /* Main Container */
     .container {
-      max-width: 1480px;
+      max-width: 1440px;
       margin: 0 auto;
-      padding: 0 24px 48px;
-    }
-
-    /* Hairline KPI Strip */
-    .kpi-strip {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      border-left: 1px solid var(--border-hairline);
-      border-right: 1px solid var(--border-hairline);
-      border-bottom: 1px solid var(--border-hairline);
-      background: var(--bg-surface);
-    }
-
-    .kpi-cell {
-      padding: 18px 20px;
-      border-right: 1px solid var(--border-hairline);
+      padding: 22px 24px 56px;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 20px;
     }
 
-    .kpi-cell:last-child {
-      border-right: none;
+    /* Summary Metrics Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
     }
 
-    .kpi-label {
-      font-size: 11px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--text-muted);
+    .kpi-tile {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+      box-shadow: 0 1px 2px rgba(2, 6, 23, 0.35);
+    }
+
+    .kpi-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
+    }
+
+    .kpi-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .kpi-meta {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
     }
 
     .kpi-value {
@@ -252,43 +333,45 @@
     }
 
     .kpi-sub {
-      font-size: 12px;
+      font-size: 12.5px;
       color: var(--text-secondary);
-      display: flex;
-      align-items: center;
-      gap: 8px;
     }
 
-    /* Badges & Status Pills (High Contrast, No Gray on Color) */
+    /* Pills */
     .pill {
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      padding: 2px 8px;
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
       font-family: var(--font-mono);
       font-size: 11px;
       font-weight: 600;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
+      letter-spacing: 0.02em;
       border: 1px solid transparent;
+      white-space: nowrap;
     }
 
-    .pill-bull { background: var(--bull-tint); color: #34D399; border-color: rgba(16, 185, 129, 0.35); }
-    .pill-bear { background: var(--bear-tint); color: #FB7185; border-color: rgba(244, 63, 94, 0.35); }
-    .pill-amber { background: var(--accent-amber-tint); color: #FBBF24; border-color: rgba(245, 158, 11, 0.35); }
-    .pill-info { background: var(--info-tint); color: #7DD3FC; border-color: rgba(56, 189, 248, 0.35); }
-    .pill-neutral { background: var(--bg-elevated); color: var(--text-secondary); border-color: var(--border-hairline); }
+    .pill-bull { background: var(--bull-soft); color: #34D399; border-color: rgba(16, 185, 129, 0.32); }
+    .pill-bear { background: var(--bear-soft); color: #FB7185; border-color: rgba(244, 63, 94, 0.32); }
+    .pill-amber { background: var(--accent-amber-soft); color: #FBBF24; border-color: rgba(245, 158, 11, 0.32); }
+    .pill-info { background: var(--info-soft); color: #7DD3FC; border-color: rgba(56, 189, 248, 0.32); }
+    .pill-neutral { background: var(--bg-elevated); color: var(--text-secondary); border-color: var(--border-subtle); }
 
-    /* Sections */
-    .section {
-      margin-top: 24px;
-      border: 1px solid var(--border-hairline);
+    /* Surface Panels */
+    .panel {
       background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      box-shadow: 0 1px 2px rgba(2, 6, 23, 0.35);
+      display: flex;
+      flex-direction: column;
     }
 
-    .section-header {
-      padding: 12px 20px;
-      border-bottom: 1px solid var(--border-hairline);
+    .panel-header {
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border-subtle);
       background: var(--bg-elevated);
       display: flex;
       align-items: center;
@@ -297,43 +380,41 @@
       flex-wrap: wrap;
     }
 
-    .section-title {
-      font-size: 12px;
+    .panel-title {
+      font-size: 14px;
       font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
       color: var(--text-primary);
       display: flex;
       align-items: center;
       gap: 8px;
     }
 
-    .section-meta {
+    .panel-meta {
       font-family: var(--font-mono);
-      font-size: 11px;
+      font-size: 11.5px;
       color: var(--text-muted);
     }
 
-    /* Split Grid */
+    /* Even 50/50 or 55/45 Split Grid */
     .split-grid {
       display: grid;
-      grid-template-columns: 1.35fr 1fr;
-      margin-top: 24px;
-      border: 1px solid var(--border-hairline);
-      background: var(--bg-surface);
+      grid-template-columns: 1.25fr 1fr;
+      gap: 20px;
+      align-items: stretch;
     }
 
-    .split-pane {
-      min-width: 0;
+    .split-grid > .panel {
+      height: 100%;
+    }
+
+    .panel-body {
+      padding: 18px 20px;
+      flex: 1;
       display: flex;
       flex-direction: column;
     }
 
-    .split-pane:first-child {
-      border-right: 1px solid var(--border-hairline);
-    }
-
-    /* Data Tables */
+    /* Tables */
     .table-wrap {
       width: 100%;
       overflow-x: auto;
@@ -346,21 +427,18 @@
     }
 
     thead th {
-      padding: 10px 14px;
-      font-family: var(--font-mono);
-      font-size: 11px;
+      padding: 11px 16px;
+      font-size: 11.5px;
       font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
       color: var(--text-muted);
-      background: var(--bg-canvas);
-      border-bottom: 1px solid var(--border-hairline);
+      background: rgba(8, 13, 26, 0.55);
+      border-bottom: 1px solid var(--border-subtle);
       white-space: nowrap;
     }
 
     tbody td {
-      padding: 11px 14px;
-      border-bottom: 1px solid var(--border-hairline);
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border-subtle);
       font-size: 13px;
       color: var(--text-secondary);
       vertical-align: middle;
@@ -390,33 +468,63 @@
     .pos { color: #34D399; }
     .neg { color: #FB7185; }
 
-    /* Brief Terminal */
+    /* Brief Formatting */
     .brief-pre {
-      padding: 20px;
       font-family: var(--font-mono);
       font-size: 12.5px;
-      line-height: 1.65;
+      line-height: 1.7;
       color: var(--text-secondary);
       white-space: pre-wrap;
       word-break: break-word;
-      max-height: 520px;
+      max-height: 460px;
       overflow-y: auto;
-      background: var(--bg-canvas);
+      padding: 18px 20px;
+      background: rgba(8, 13, 26, 0.45);
+      flex: 1;
     }
 
     /* Macro Wire */
+    .risk-meter {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .risk-track {
+      height: 7px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      overflow: hidden;
+    }
+
+    .risk-fill {
+      height: 100%;
+      border-radius: var(--radius-pill);
+      background: linear-gradient(90deg, #10B981, #F59E0B, #F43F5E);
+      transition: width 260ms var(--ease);
+    }
+
     .headline-list {
       list-style: none;
+      flex: 1;
     }
 
     .headline-item {
-      padding: 12px 20px;
-      border-bottom: 1px solid var(--border-hairline);
+      padding: 11px 20px;
+      border-bottom: 1px solid var(--border-subtle);
       font-size: 13px;
       color: var(--text-secondary);
       display: flex;
-      gap: 10px;
+      gap: 12px;
       align-items: flex-start;
+      transition: background-color 140ms var(--ease);
+    }
+
+    .headline-item:hover {
+      background: rgba(26, 40, 71, 0.45);
     }
 
     .headline-item:last-child {
@@ -426,31 +534,28 @@
     .headline-idx {
       font-family: var(--font-mono);
       font-size: 11px;
+      font-weight: 600;
       color: var(--accent-amber);
       padding-top: 2px;
       flex-shrink: 0;
     }
 
-    /* Risk Bar */
-    .risk-meter {
-      padding: 16px 20px;
-      border-bottom: 1px solid var(--border-hairline);
+    .watchlist-footer {
+      margin-top: auto;
+      padding: 14px 20px;
+      border-top: 1px solid var(--border-subtle);
+      background: rgba(8, 13, 26, 0.45);
       display: flex;
-      flex-direction: column;
-      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
     }
 
-    .risk-track {
-      height: 6px;
-      background: var(--bg-canvas);
-      border: 1px solid var(--border-hairline);
-      overflow: hidden;
-    }
-
-    .risk-fill {
-      height: 100%;
-      background: var(--accent-amber);
-      transition: width 250ms var(--ease);
+    .watchlist-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
     }
 
     /* Filter Toolbar */
@@ -462,8 +567,9 @@
     }
 
     select {
-      height: 32px;
+      height: 34px;
       padding: 0 10px;
+      border-radius: var(--radius-md);
       background: var(--bg-canvas);
       border: 1px solid var(--border-strong);
       color: var(--text-primary);
@@ -476,12 +582,12 @@
     .val-grid {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
-      border-top: 1px solid var(--border-hairline);
+      border-bottom: 1px solid var(--border-subtle);
     }
 
     .val-col {
-      padding: 18px 20px;
-      border-right: 1px solid var(--border-hairline);
+      padding: 20px;
+      border-right: 1px solid var(--border-subtle);
     }
 
     .val-col:last-child {
@@ -489,28 +595,25 @@
     }
 
     .val-col-title {
-      font-family: var(--font-mono);
-      font-size: 11px;
+      font-size: 12px;
       font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
       color: var(--accent-amber);
-      margin-bottom: 12px;
+      margin-bottom: 14px;
     }
 
     .kv-list {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 9px;
     }
 
     .kv-row {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
-      font-size: 12.5px;
+      font-size: 13px;
       border-bottom: 1px dashed rgba(148, 163, 184, 0.12);
-      padding-bottom: 5px;
+      padding-bottom: 6px;
     }
 
     .kv-row:last-child {
@@ -521,58 +624,48 @@
     .kv-k { color: var(--text-muted); }
     .kv-v { font-family: var(--font-mono); font-weight: 600; color: var(--text-primary); }
 
-    /* Equity Curve SVG */
     .chart-box {
-      padding: 18px 20px;
-      border-top: 1px solid var(--border-hairline);
-      background: var(--bg-canvas);
+      padding: 20px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: rgba(8, 13, 26, 0.45);
     }
 
     .chart-header {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 10px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+      gap: 8px;
     }
 
     svg.equity-svg {
       width: 100%;
-      height: 190px;
+      height: 185px;
       display: block;
-    }
-
-    /* Watchlist strip */
-    .watchlist-strip {
-      padding: 14px 20px;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      border-top: 1px solid var(--border-hairline);
-      background: var(--bg-canvas);
     }
 
     .empty-state {
       padding: 36px 20px;
       text-align: center;
       color: var(--text-muted);
-      font-family: var(--font-mono);
-      font-size: 12.5px;
+      font-size: 13px;
     }
 
     .hidden { display: none !important; }
 
-    /* Toast */
     .toast {
       position: fixed;
-      bottom: 20px;
-      right: 20px;
+      bottom: 22px;
+      right: 22px;
       z-index: 60;
       padding: 10px 16px;
+      border-radius: var(--radius-md);
       background: var(--bg-elevated);
       border: 1px solid var(--accent-amber);
       color: var(--text-primary);
-      font-family: var(--font-mono);
-      font-size: 12px;
+      font-size: 12.5px;
+      font-weight: 500;
       opacity: 0;
       pointer-events: none;
       transition: opacity 180ms var(--ease);
@@ -580,25 +673,19 @@
 
     .toast.show { opacity: 1; }
 
-    @media (max-width: 1024px) {
-      .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .kpi-cell:nth-child(2) { border-right: none; }
-      .kpi-cell:nth-child(1), .kpi-cell:nth-child(2) { border-bottom: 1px solid var(--border-hairline); }
+    @media (max-width: 1120px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .split-grid { grid-template-columns: 1fr; }
-      .split-pane:first-child { border-right: none; border-bottom: 1px solid var(--border-hairline); }
       .val-grid { grid-template-columns: 1fr; }
-      .val-col { border-right: none; border-bottom: 1px solid var(--border-hairline); }
+      .val-col { border-right: none; border-bottom: 1px solid var(--border-subtle); }
       .val-col:last-child { border-bottom: none; }
-      .brand-sub { display: none; }
     }
 
-    @media (max-width: 640px) {
-      .topbar-inner { padding: 0 14px; }
-      .container { padding: 0 14px 36px; }
-      .kpi-strip { grid-template-columns: 1fr; }
-      .kpi-cell { border-right: none; border-bottom: 1px solid var(--border-hairline); }
-      .kpi-cell:last-child { border-bottom: none; }
-      .utc-clock { display: none; }
+    @media (max-width: 780px) {
+      .topbar-inner { height: auto; padding: 10px 14px; flex-wrap: wrap; }
+      .clock-bar { display: none; }
+      .container { padding: 14px 14px 40px; }
+      .kpi-grid { grid-template-columns: 1fr; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -611,36 +698,45 @@
     <div class="topbar-inner">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
             <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
             <polyline points="16 7 22 7 22 13" />
           </svg>
         </div>
         <span class="brand-title">Multi-Agent Trading Desk</span>
-        <span class="brand-sub">KRONOS · ATR-MOMENTUM · PAPER DESK</span>
+        <span id="mode-pill" class="pill pill-amber">PAPER</span>
       </div>
 
       <nav class="nav-tabs" aria-label="Primary views">
         <button id="tab-live" class="nav-tab active" type="button" onclick="switchTab('live')">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
           Live Desk
         </button>
         <button id="tab-history" class="nav-tab" type="button" onclick="switchTab('history')">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M3 3v18h18" />
-            <path d="M18 9l-5 5-4-4-3 3" />
-          </svg>
           History &amp; Backtest
         </button>
       </nav>
 
-      <div class="topbar-actions">
-        <span id="utc-clock" class="utc-clock">--:--:-- UTC</span>
-        <span id="mode-pill" class="pill pill-amber">PAPER</span>
-        <button class="btn" type="button" onclick="refreshAll()" title="Reload live data">
+      <div class="topbar-right">
+        <div class="clock-bar" aria-label="Market and local clocks">
+          <div class="clock-group">
+            <span class="clock-label">
+              <span id="ny-dot" class="dot-closed"></span>
+              <span id="ny-status">NYC Market</span>
+            </span>
+            <span id="ny-clock" class="clock-val">--:--:--</span>
+          </div>
+          <div class="clock-divider"></div>
+          <div class="clock-group">
+            <span class="clock-label">Local Time</span>
+            <span id="local-clock" class="clock-val">--:--:--</span>
+          </div>
+          <div class="fmt-toggle" role="group" aria-label="Time format">
+            <button id="fmt-12" class="fmt-btn" type="button" onclick="setTimeFormat(true)">12H</button>
+            <button id="fmt-24" class="fmt-btn active" type="button" onclick="setTimeFormat(false)">24H</button>
+          </div>
+        </div>
+
+        <button class="btn" type="button" onclick="refreshAll()" title="Refresh desk data">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <polyline points="23 4 23 10 17 10" />
             <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
@@ -652,67 +748,51 @@
   </header>
 
   <main class="container">
-    <!-- KPI Strip -->
-    <section class="kpi-strip" aria-label="Desk status metrics">
-      <div class="kpi-cell">
-        <div class="kpi-label">
-          <span>Macro Regime</span>
-          <span id="kpi-run-id" class="mono">NO RUN</span>
+    <!-- Summary Metrics -->
+    <section class="kpi-grid" aria-label="Desk summary metrics">
+      <div class="kpi-tile">
+        <div class="kpi-head">
+          <span class="kpi-label">Macro Regime</span>
+          <span id="kpi-run-id" class="kpi-meta">—</span>
         </div>
         <div id="kpi-regime" class="kpi-value">—</div>
-        <div class="kpi-sub">
-          <span>Geo Risk:</span>
-          <span id="kpi-geo-risk" class="mono">—</span>
-        </div>
+        <div class="kpi-sub">Geo Risk: <span id="kpi-geo-risk" class="mono">—</span></div>
       </div>
 
-      <div class="kpi-cell">
-        <div class="kpi-label">
-          <span>Staged Blueprints</span>
-          <span>09:25 DESK</span>
+      <div class="kpi-tile">
+        <div class="kpi-head">
+          <span class="kpi-label">Staged Blueprints</span>
+          <span class="kpi-meta">09:25 ET</span>
         </div>
         <div id="kpi-staged" class="kpi-value">0</div>
-        <div class="kpi-sub">
-          <span id="kpi-gate">Consensus Gate ≥ 70%</span>
-        </div>
+        <div id="kpi-gate" class="kpi-sub">Consensus Gate ≥ 70%</div>
       </div>
 
-      <div class="kpi-cell">
-        <div class="kpi-label">
-          <span>Ledger Predictions</span>
-          <span>LIVE AUDIT</span>
+      <div class="kpi-tile">
+        <div class="kpi-head">
+          <span class="kpi-label">Prediction Ledger</span>
+          <span class="kpi-meta">Audit</span>
         </div>
         <div id="kpi-preds" class="kpi-value">0</div>
-        <div class="kpi-sub">
-          <span id="kpi-winrate">Resolved: 0 · Win Rate: —</span>
-        </div>
+        <div id="kpi-winrate" class="kpi-sub">Resolved: 0 · Win Rate: —</div>
       </div>
 
-      <div class="kpi-cell">
-        <div class="kpi-label">
-          <span>Risk Mandate</span>
-          <span>NON-NEGOTIABLE</span>
+      <div class="kpi-tile">
+        <div class="kpi-head">
+          <span class="kpi-label">Risk Mandate</span>
+          <span class="kpi-meta">Hard Limit</span>
         </div>
         <div id="kpi-risk-rule" class="kpi-value">1.0% / 1:2.0</div>
-        <div class="kpi-sub">
-          <span>Max Equity Risk · Min R:R</span>
-        </div>
+        <div class="kpi-sub">Equity Risk · Min R:R</div>
       </div>
     </section>
 
     <!-- VIEW 1: LIVE DESK -->
-    <div id="view-live">
-      <section class="section">
-        <div class="section-header">
-          <h2 class="section-title">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="2" y="3" width="20" height="14" rx="1" />
-              <line x1="8" y1="21" x2="16" y2="21" />
-              <line x1="12" y1="17" x2="12" y2="21" />
-            </svg>
-            Staged Bracket Execution Blueprints
-          </h2>
-          <span id="orders-meta" class="section-meta">0 active orders</span>
+    <div id="view-live" style="display:flex;flex-direction:column;gap:20px;">
+      <section class="panel">
+        <div class="panel-header">
+          <h2 class="panel-title">Active Execution Blueprints</h2>
+          <span id="orders-meta" class="panel-meta">0 staged orders</span>
         </div>
         <div class="table-wrap">
           <table>
@@ -727,7 +807,7 @@
                 <th>Units</th>
                 <th>Risk $</th>
                 <th>R:R</th>
-                <th>Invalidation Thesis</th>
+                <th>Invalidation Note</th>
               </tr>
             </thead>
             <tbody id="orders-tbody">
@@ -738,21 +818,21 @@
       </section>
 
       <div class="split-grid">
-        <section class="split-pane">
-          <div class="section-header">
-            <h2 class="section-title">07:30 Morning Brief</h2>
+        <section class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Morning Brief</h2>
             <div class="toolbar">
-              <span id="brief-filename" class="section-meta">—</span>
-              <button class="btn" type="button" onclick="copyBrief()">Copy Brief</button>
+              <span id="brief-filename" class="panel-meta">—</span>
+              <button class="btn" type="button" onclick="copyBrief()">Copy</button>
             </div>
           </div>
           <pre id="brief-text" class="brief-pre">Loading morning brief…</pre>
         </section>
 
-        <section class="split-pane">
-          <div class="section-header">
-            <h2 class="section-title">01:00 Macro Intelligence Wire</h2>
-            <span id="scout-ts" class="section-meta">—</span>
+        <section class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Macro Intelligence Wire</h2>
+            <span id="scout-ts" class="panel-meta">—</span>
           </div>
           <div class="risk-meter">
             <div class="kv-row" style="border:none;padding:0;">
@@ -766,23 +846,22 @@
           <ul id="headlines-list" class="headline-list">
             <li class="empty-state">No overnight headlines logged yet.</li>
           </ul>
-          <div class="section-header" style="border-top: 1px solid var(--border-hairline);">
-            <h2 class="section-title">Monitored Universe</h2>
-            <span class="section-meta">8 Instruments</span>
+          <div class="watchlist-footer">
+            <span class="panel-meta">Monitored Universe</span>
+            <div id="watchlist-strip" class="watchlist-pills"></div>
           </div>
-          <div id="watchlist-strip" class="watchlist-strip"></div>
         </section>
       </div>
     </div>
 
     <!-- VIEW 2: HISTORY & BACKTEST -->
-    <div id="view-history" class="hidden">
-      <section class="section">
-        <div class="section-header">
-          <h2 class="section-title">Prediction vs. Reality Ledger</h2>
+    <div id="view-history" class="hidden" style="display:flex;flex-direction:column;gap:20px;">
+      <section class="panel">
+        <div class="panel-header">
+          <h2 class="panel-title">Prediction vs. Reality Ledger</h2>
           <div class="toolbar">
             <select id="filter-ticker" aria-label="Filter by ticker" onchange="loadPredictions()">
-              <option value="">ALL TICKERS</option>
+              <option value="">All Tickers</option>
               <option value="XAUUSD">XAUUSD</option>
               <option value="EURUSD">EURUSD</option>
               <option value="GBPUSD">GBPUSD</option>
@@ -793,7 +872,7 @@
               <option value="BTCUSD">BTCUSD</option>
             </select>
             <select id="filter-status" aria-label="Filter by status" onchange="renderPredictions()">
-              <option value="">ALL STATUS</option>
+              <option value="">All Status</option>
               <option value="STAGED">STAGED</option>
               <option value="RESOLVED">RESOLVED</option>
               <option value="FILTERED">FILTERED</option>
@@ -807,7 +886,7 @@
           <table>
             <thead>
               <tr>
-                <th>Timestamp (UTC)</th>
+                <th>Timestamp</th>
                 <th>Ticker</th>
                 <th>Forecast</th>
                 <th>Consensus</th>
@@ -826,12 +905,11 @@
         </div>
       </section>
 
-      <section class="section">
-        <div class="section-header">
-          <h2 class="section-title">5-Year Quantitative Validation Tearsheet</h2>
-          <span id="val-meta" class="section-meta">Loading validation suite…</span>
+      <section class="panel">
+        <div class="panel-header">
+          <h2 class="panel-title">5-Year Quantitative Validation Tearsheet</h2>
+          <span id="val-meta" class="panel-meta">Loading validation suite…</span>
         </div>
-
         <div id="val-content">
           <div class="empty-state">Loading 5-year IS/OOS validation metrics…</div>
         </div>
@@ -844,14 +922,78 @@
   <script>
     let _predictionsCache = [];
     let _briefRaw = "";
+    let _use12h = localStorage.getItem("desk_time_12h") === "true";
 
-    function updateClock() {
-      const now = new Date();
-      document.getElementById("utc-clock").textContent =
-        now.toISOString().slice(11, 19) + " UTC";
+    function setTimeFormat(is12h) {
+      _use12h = !!is12h;
+      localStorage.setItem("desk_time_12h", String(_use12h));
+      document.getElementById("fmt-12").classList.toggle("active", _use12h);
+      document.getElementById("fmt-24").classList.toggle("active", !_use12h);
+      updateClocks();
+      if (_predictionsCache.length) renderPredictions();
     }
-    setInterval(updateClock, 1000);
-    updateClock();
+
+    function formatClock(date, timeZone) {
+      const opts = {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: _use12h,
+      };
+      if (timeZone) opts.timeZone = timeZone;
+      return new Intl.DateTimeFormat("en-US", opts).format(date);
+    }
+
+    function getNyMarketStatus(now) {
+      const nyParts = new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/New_York",
+        weekday: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      }).formatToParts(now);
+
+      const get = (t) => nyParts.find((p) => p.type === t)?.value || "";
+      const wd = get("weekday");
+      const h = parseInt(get("hour"), 10) % 24;
+      const m = parseInt(get("minute"), 10);
+      const s = parseInt(get("second"), 10);
+      const secOfDay = h * 3600 + m * 60 + s;
+
+      const openSec = 9 * 3600 + 30 * 60;  // 09:30 ET
+      const closeSec = 16 * 3600;          // 16:00 ET
+      const isWeekend = wd === "Sat" || wd === "Sun";
+
+      if (!isWeekend && secOfDay >= openSec && secOfDay < closeSec) {
+        const rem = closeSec - secOfDay;
+        const rh = Math.floor(rem / 3600);
+        const rm = Math.floor((rem % 3600) / 60);
+        return { open: true, label: `NYSE Open · Closes ${rh}h ${String(rm).padStart(2, "0")}m` };
+      }
+
+      let daysUntil = 0;
+      if (wd === "Sat") daysUntil = 2;
+      else if (wd === "Sun") daysUntil = 1;
+      else if (secOfDay >= closeSec) daysUntil = wd === "Fri" ? 3 : 1;
+
+      const rem = daysUntil * 86400 + (openSec - secOfDay);
+      const rh = Math.floor(rem / 3600);
+      const rm = Math.floor((rem % 3600) / 60);
+      return { open: false, label: `NYC Opens in ${rh}h ${String(rm).padStart(2, "0")}m` };
+    }
+
+    function updateClocks() {
+      const now = new Date();
+      document.getElementById("ny-clock").textContent = formatClock(now, "America/New_York") + " ET";
+      document.getElementById("local-clock").textContent = formatClock(now);
+      const st = getNyMarketStatus(now);
+      document.getElementById("ny-status").textContent = st.label;
+      document.getElementById("ny-dot").className = st.open ? "dot-live" : "dot-closed";
+    }
+
+    setInterval(updateClocks, 1000);
+    setTimeFormat(_use12h);
 
     function showToast(msg) {
       const el = document.getElementById("toast");
@@ -886,6 +1028,19 @@
       return Number(v).toFixed(dec);
     }
 
+    function fmtTimestamp(iso) {
+      if (!iso) return "—";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace("T", " ");
+      return new Intl.DateTimeFormat("en-US", {
+        month: "short",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: _use12h,
+      }).format(d);
+    }
+
     function escapeHtml(s) {
       return String(s ?? "")
         .replace(/&/g, "&amp;")
@@ -902,13 +1057,13 @@
       const geo = run.geopolitical_risk_score;
 
       document.getElementById("kpi-regime").textContent = regime;
-      document.getElementById("kpi-run-id").textContent = run.run_id || "LOCAL FALLBACK";
+      document.getElementById("kpi-run-id").textContent = run.run_id || "Fallback";
       document.getElementById("kpi-geo-risk").textContent =
         geo !== undefined && geo !== null ? `${Number(geo).toFixed(2)} / 1.00` : "—";
 
       const orders = data.staged_orders || [];
       document.getElementById("kpi-staged").textContent = String(orders.length);
-      document.getElementById("orders-meta").textContent = `${orders.length} active orders`;
+      document.getElementById("orders-meta").textContent = `${orders.length} staged order${orders.length === 1 ? "" : "s"}`;
 
       const stats = data.live_stats || {};
       document.getElementById("kpi-preds").textContent = String(stats.total_logged ?? 0);
@@ -922,10 +1077,9 @@
         `${((data.risk_per_trade_pct || 0.01) * 100).toFixed(1)}% / 1:${Number(data.min_reward_to_risk || 2).toFixed(1)}`;
       document.getElementById("mode-pill").textContent = data.paper_mode ? "PAPER" : "LIVE";
 
-      // Staged Orders Table
       const tbody = document.getElementById("orders-tbody");
       if (!orders.length) {
-        tbody.innerHTML = `<tr><td colspan="10" class="empty-state">No staged bracket orders for the current session (Cash is a position).</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" class="empty-state">No staged bracket orders for this session. Sitting in cash.</td></tr>`;
       } else {
         tbody.innerHTML = orders.map(o => {
           const tkr = o.ticker || "";
@@ -942,20 +1096,18 @@
               <td class="td-num">${fmtNum(o.position_units, 2)}</td>
               <td class="td-num">$${fmtNum(o.dollar_risk, 2)}</td>
               <td class="td-num">1:${fmtNum(o.reward_to_risk, 1)}</td>
-              <td style="max-width:300px;color:var(--text-muted);font-size:12px;">${escapeHtml(o.why_this_could_fail || "—")}</td>
+              <td style="max-width:290px;color:var(--text-muted);font-size:12.5px;">${escapeHtml(o.why_this_could_fail || "—")}</td>
             </tr>`;
         }).join("");
       }
 
-      // Brief
       _briefRaw = (run.brief_text || data.latest_brief_text || "").trim();
       document.getElementById("brief-filename").textContent = data.latest_brief_file || run.run_id || "snapshot";
       document.getElementById("brief-text").textContent =
         _briefRaw || "No morning brief generated yet. Run scripts/run_pipeline.py to populate.";
 
-      // Macro Wire
       document.getElementById("scout-ts").textContent = run.timestamp_utc
-        ? run.timestamp_utc.slice(0, 19).replace("T", " ") + " UTC"
+        ? fmtTimestamp(run.timestamp_utc)
         : "—";
       const riskVal = Math.max(0, Math.min(1, Number(geo || 0)));
       document.getElementById("risk-score-label").textContent = `${riskVal.toFixed(2)} / 1.00`;
@@ -966,14 +1118,13 @@
       if (!headlines.length) {
         hList.innerHTML = `<li class="empty-state">No overnight headlines persisted in latest run.</li>`;
       } else {
-        hList.innerHTML = headlines.slice(0, 8).map((h, i) => `
+        hList.innerHTML = headlines.slice(0, 6).map((h, i) => `
           <li class="headline-item">
             <span class="headline-idx">${String(i + 1).padStart(2, "0")}</span>
             <span>${escapeHtml(h)}</span>
           </li>`).join("");
       }
 
-      // Watchlist
       const wl = data.watchlist || [];
       document.getElementById("watchlist-strip").innerHTML = wl
         .map(t => `<span class="pill pill-neutral">${escapeHtml(t)}</span>`)
@@ -997,7 +1148,7 @@
 
       const tbody = document.getElementById("preds-tbody");
       if (!rows.length) {
-        tbody.innerHTML = `<tr><td colspan="10" class="empty-state">No prediction records match this filter yet. Run scripts/run_pipeline.py to log live forecasts.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" class="empty-state">No prediction records match this filter yet.</td></tr>`;
         return;
       }
 
@@ -1016,7 +1167,7 @@
 
         return `
           <tr>
-            <td class="td-num" style="font-size:12px;">${escapeHtml((r.timestamp_utc || "").slice(0, 16).replace("T", " "))}</td>
+            <td class="td-num" style="font-size:12px;">${escapeHtml(fmtTimestamp(r.timestamp_utc))}</td>
             <td class="td-ticker">${escapeHtml(tkr)}</td>
             <td><span class="pill ${dirCls}">${escapeHtml(dir)}</span></td>
             <td class="td-num">${fmtNum((r.consensus_score || 0) * 100, 1)}%</td>
@@ -1072,10 +1223,10 @@
       return `
         <div class="chart-box">
           <div class="chart-header">
-            <span class="section-title" style="font-size:11px;color:var(--text-secondary);">
+            <span class="panel-title" style="font-size:12.5px;color:var(--text-secondary);">
               Frozen Out-of-Sample Equity Curve (${tradeLog.length} trades · Start $100,000)
             </span>
-            <span class="mono ${finalPnl >= 0 ? "pos" : "neg"}" style="font-size:12px;font-weight:700;">
+            <span class="mono ${finalPnl >= 0 ? "pos" : "neg"}" style="font-size:12.5px;font-weight:700;">
               End: $${fmtNum(equity, 0)} (${finalPnl >= 0 ? "+" : ""}$${fmtNum(finalPnl, 0)})
             </span>
           </div>
@@ -1162,8 +1313,8 @@
 
         ${buildEquitySvg(oos.trade_log || [])}
 
-        <div class="section-header" style="border-top:1px solid var(--border-hairline);">
-          <h3 class="section-title">OOS Transaction Cost Stress Test (1.0× – 5.0× Spread/Slippage/Commission)</h3>
+        <div class="panel-header">
+          <h3 class="panel-title">OOS Transaction Cost Stress Test (1.0× – 5.0× Spread/Slippage/Commission)</h3>
         </div>
         <div class="table-wrap">
           <table>
