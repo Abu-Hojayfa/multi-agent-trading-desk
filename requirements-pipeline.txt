@@ -9,7 +9,7 @@ requests
 httpx
 python-dotenv
 yfinance
-dukascopy-python==5.0.0
+dukascopy-python!=5.0.0
 alpaca-py==0.44.0
 worldmonitor-sdk==0.1.2
 stockstats

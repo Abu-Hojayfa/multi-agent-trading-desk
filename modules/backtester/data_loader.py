@@ -32,9 +32,20 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-import dukascopy_python
-from dukascopy_python import OfferSide, TimeUnit, to_dataframe
-from dukascopy_python.instruments.instruments import INSTRUMENT_CODE_TO_DATA
+try:
+    import dukascopy_python
+    from dukascopy_python import OfferSide, TimeUnit, to_dataframe
+    from dukascopy_python.instruments.instruments import INSTRUMENT_CODE_TO_DATA
+    _DUKASCOPY_AVAILABLE = True
+except Exception as _duka_err:  # pragma: no cover
+    logger.warning("dukascopy_python unavailable (%s) — will use yfinance for all tickers.", _duka_err)
+    _DUKASCOPY_AVAILABLE = False
+    # Stub sentinel values so references below don't NameError at import time
+    dukascopy_python = None  # type: ignore[assignment]
+    OfferSide = None         # type: ignore[assignment]
+    TimeUnit = None          # type: ignore[assignment]
+    to_dataframe = None      # type: ignore[assignment]
+    INSTRUMENT_CODE_TO_DATA = {}  # type: ignore[assignment]
 
 from config.settings import get_config
 
@@ -66,15 +77,27 @@ SYMBOL_TO_DUKASCOPY: Dict[str, str] = {
 }
 
 # Timeframe -> (TimeUnit, interval, bar_delta, default_chunk_days)
-TIMEFRAME_MAP: Dict[str, Tuple[TimeUnit, int, pd.Timedelta, int]] = {
-    "1m": (TimeUnit.MINUTE, 1, pd.Timedelta(minutes=1), 3),
-    "5m": (TimeUnit.MINUTE, 5, pd.Timedelta(minutes=5), 10),
-    "15m": (TimeUnit.MINUTE, 15, pd.Timedelta(minutes=15), 14),
-    "30m": (TimeUnit.MINUTE, 30, pd.Timedelta(minutes=30), 21),
-    "1h": (TimeUnit.HOUR, 1, pd.Timedelta(hours=1), 30),
-    "4h": (TimeUnit.HOUR, 4, pd.Timedelta(hours=4), 90),
-    "1d": (TimeUnit.DAY, 1, pd.Timedelta(days=1), 365),
-}
+# When dukascopy is unavailable TimeUnit is None; guard with sentinel tuples.
+if _DUKASCOPY_AVAILABLE:
+    TIMEFRAME_MAP: Dict[str, Any] = {
+        "1m": (TimeUnit.MINUTE, 1, pd.Timedelta(minutes=1), 3),
+        "5m": (TimeUnit.MINUTE, 5, pd.Timedelta(minutes=5), 10),
+        "15m": (TimeUnit.MINUTE, 15, pd.Timedelta(minutes=15), 14),
+        "30m": (TimeUnit.MINUTE, 30, pd.Timedelta(minutes=30), 21),
+        "1h": (TimeUnit.HOUR, 1, pd.Timedelta(hours=1), 30),
+        "4h": (TimeUnit.HOUR, 4, pd.Timedelta(hours=4), 90),
+        "1d": (TimeUnit.DAY, 1, pd.Timedelta(days=1), 365),
+    }
+else:
+    TIMEFRAME_MAP: Dict[str, Any] = {  # type: ignore[no-redef]
+        "1m": (None, 1, pd.Timedelta(minutes=1), 3),
+        "5m": (None, 5, pd.Timedelta(minutes=5), 10),
+        "15m": (None, 15, pd.Timedelta(minutes=15), 14),
+        "30m": (None, 30, pd.Timedelta(minutes=30), 21),
+        "1h": (None, 1, pd.Timedelta(hours=1), 30),
+        "4h": (None, 4, pd.Timedelta(hours=4), 90),
+        "1d": (None, 1, pd.Timedelta(days=1), 365),
+    }
 
 PRIMARY_COLUMNS = ["open", "high", "low", "close", "volume"]
 DUAL_SIDE_COLUMNS = [
@@ -615,6 +638,12 @@ def fetch_dukascopy_v1_chunked(
     Fetch historical candles from Dukascopy V1 over [start_utc, end_utc] in contiguous chunks.
     Always enforces UTC datetimes, version=1, timeout-protected sessions, and BID+ASK alignment.
     """
+    if not _DUKASCOPY_AVAILABLE:
+        raise RuntimeError(
+            "dukascopy_python is not available in this environment. "
+            "Cannot fetch Dukascopy data for symbol '%s'." % symbol
+        )
+
     start_dt = ensure_utc_datetime(start_utc, strict_tz=True)
     end_dt = ensure_utc_datetime(end_utc, strict_tz=True)
     if start_dt >= end_dt:
