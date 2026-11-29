@@ -35,8 +35,10 @@ def _mongo_db(db_path: Optional[Path] = None):
 
     uri = _mongo_uri(db_path)
     client = MongoClient(uri, serverSelectionTimeoutMS=5000)
-    db_name = os.getenv("MONGODB_DB", "trading_desk").strip() or "trading_desk"
-    return client.get_default_database(default=db_name)
+    explicit_db = os.getenv("MONGODB_DB", "").strip()
+    if explicit_db:
+        return client[explicit_db]
+    return client.get_default_database(default="trading_desk")
 
 
 def _database_url(db_path: Optional[Path] = None) -> Optional[str]:
