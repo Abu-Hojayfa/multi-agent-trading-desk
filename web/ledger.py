@@ -153,13 +153,25 @@ def init_db(db_path: Optional[Path] = None) -> Path:
     return path
 
 
+def _to_dict(obj: Any) -> Dict[str, Any]:
+    if isinstance(obj, dict):
+        return obj
+    if hasattr(obj, "model_dump"):
+        return obj.model_dump()
+    if hasattr(obj, "dict"):
+        return obj.dict()
+    if hasattr(obj, "__dict__"):
+        return dict(obj.__dict__)
+    return {}
+
+
 def record_pipeline_snapshot(
     market_regime: str,
     geopolitical_risk_score: float,
     headlines: List[str],
     brief_text: str,
     forecasts: List[Dict[str, Any]],
-    orders: List[Dict[str, Any]],
+    orders: List[Any],
     horizon_hours: int = 12,
     timestamp_utc: Optional[str] = None,
     db_path: Optional[Path] = None,
@@ -168,10 +180,12 @@ def record_pipeline_snapshot(
     init_db(db_path)
     ts = timestamp_utc or datetime.now(timezone.utc).isoformat()
     run_id = datetime.now(timezone.utc).strftime("run_%Y%m%d_%H%M%S")
-    order_by_ticker = {str(o.get("ticker", "")).upper(): o for o in orders}
+    norm_orders = [_to_dict(o) for o in (orders or [])]
+    order_by_ticker = {str(o.get("ticker", "")).upper(): o for o in norm_orders if o.get("ticker")}
 
     pred_docs: List[Dict[str, Any]] = []
-    for fc in forecasts:
+    for fc_raw in (forecasts or []):
+        fc = _to_dict(fc_raw)
         tkr = str(fc.get("ticker", "")).upper()
         ord_item = order_by_ticker.get(tkr, {})
         decision = str(ord_item.get("action") or ("HOLD" if not fc.get("passes_filter") else "HOLD"))
@@ -465,6 +479,10 @@ def load_fallback_artifacts() -> Dict[str, Any]:
             staged_orders = []
 
     val_files = sorted(data_dir.glob("validation_*.json"), reverse=True)
+    if not val_files:
+        bundled_val = Path(__file__).resolve().parent / "static_validation.json"
+        if bundled_val.exists():
+            val_files = [bundled_val]
     validation_data: Optional[Dict[str, Any]] = None
     if val_files:
         try:

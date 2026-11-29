@@ -3,623 +3,1202 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Multi-Agent Trading Desk</title>
+  <title>Multi-Agent Trading Desk — Institutional Overnight Terminal</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg-base: #080d17;
-      --bg-surface: #0d1524;
-      --bg-elevated: #121d30;
-      --border-hairline: #1e2d47;
-      --text-primary: #e6eef8;
-      --text-secondary: #9fb3cf;
-      --text-muted: #7088a8;
-      --accent-teal: #2dd4bf;
-      --accent-amber: #f59e0b;
-      --accent-crimson: #f43f5e;
-      --accent-sky: #38bdf8;
-      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+      --bg-canvas: #070B14;
+      --bg-surface: #0B1120;
+      --bg-elevated: #111A2E;
+      --bg-hover: #16223B;
+      --border-hairline: rgba(148, 163, 184, 0.15);
+      --border-strong: rgba(148, 163, 184, 0.30);
+      --text-primary: #F1F5F9;
+      --text-secondary: #CBD5E1;
+      --text-muted: #7B8CA6;
+      --accent-amber: #F59E0B;
+      --accent-amber-tint: rgba(245, 158, 11, 0.14);
+      --bull: #10B981;
+      --bull-tint: rgba(16, 185, 129, 0.14);
+      --bear: #F43F5E;
+      --bear-tint: rgba(244, 63, 94, 0.14);
+      --info: #38BDF8;
+      --info-tint: rgba(56, 189, 248, 0.14);
+      --font-sans: 'IBM Plex Sans', sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+      --ease: cubic-bezier(0.2, 0.0, 0.2, 1);
     }
 
-    * { box-sizing: border-box; margin: 0; padding: 0; }
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
 
-    body {
-      background: radial-gradient(circle at 18% 0%, #101c33 0%, var(--bg-base) 60%);
+    html, body {
+      background-color: var(--bg-canvas);
       color: var(--text-primary);
-      font-family: "Space Grotesk", sans-serif;
+      font-family: var(--font-sans);
+      font-size: 14px;
       line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
       min-height: 100vh;
     }
 
-    .mono { font-family: "IBM Plex Mono", monospace; }
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
 
-    header {
+    /* Top Command Bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(7, 11, 20, 0.94);
+      backdrop-filter: blur(10px);
       border-bottom: 1px solid var(--border-hairline);
-      padding: 16px 32px;
+    }
+
+    .topbar-inner {
+      max-width: 1480px;
+      margin: 0 auto;
+      padding: 0 24px;
+      height: 56px;
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 16px;
-      background: rgba(8, 13, 23, 0.88);
-      backdrop-filter: blur(10px);
-      position: sticky;
-      top: 0;
-      z-index: 20;
     }
 
     .brand {
       display: flex;
       align-items: center;
       gap: 12px;
+      min-width: 0;
     }
 
-    .pulse-dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: var(--accent-teal);
-      box-shadow: 0 0 12px var(--accent-teal);
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border: 1px solid var(--accent-amber);
+      background: var(--accent-amber-tint);
+      color: var(--accent-amber);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
     }
 
-    .brand h1 {
-      font-size: 1.1rem;
-      font-weight: 600;
-      letter-spacing: -0.02em;
+    .brand-title {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-primary);
+      white-space: nowrap;
     }
 
-    .nav-links {
+    .brand-sub {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      border-left: 1px solid var(--border-hairline);
+      padding-left: 12px;
+      white-space: nowrap;
+    }
+
+    .nav-tabs {
       display: flex;
       align-items: center;
+      height: 56px;
       gap: 4px;
-      border-left: 1px solid var(--border-hairline);
-      padding-left: 16px;
-      margin-left: 4px;
     }
 
-    .nav-link {
+    .nav-tab {
+      height: 56px;
+      padding: 0 16px;
       background: transparent;
-      border: 1px solid transparent;
-      color: var(--text-secondary);
-      padding: 6px 14px;
-      font-family: "IBM Plex Mono", monospace;
-      font-size: 0.78rem;
+      border: none;
+      border-bottom: 2px solid transparent;
+      color: var(--text-muted);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
       cursor: pointer;
-      text-decoration: none;
-      transition: color 160ms var(--ease-out), border-color 160ms var(--ease-out), background 160ms var(--ease-out);
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: color 160ms var(--ease), border-color 160ms var(--ease);
     }
 
-    .nav-link:hover {
+    .nav-tab:hover {
       color: var(--text-primary);
-      border-color: var(--border-hairline);
     }
 
-    .nav-link.active {
+    .nav-tab.active {
       color: var(--text-primary);
-      border-color: var(--accent-teal);
-      background: rgba(45, 212, 191, 0.08);
+      border-bottom-color: var(--accent-amber);
     }
 
-    .header-actions {
+    .topbar-actions {
       display: flex;
       align-items: center;
       gap: 10px;
     }
 
-    .btn {
-      background: var(--bg-elevated);
-      color: var(--text-primary);
+    .utc-clock {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-secondary);
+      padding: 4px 10px;
+      background: var(--bg-surface);
       border: 1px solid var(--border-hairline);
-      padding: 7px 14px;
-      font-family: "IBM Plex Mono", monospace;
-      font-size: 0.76rem;
+      white-space: nowrap;
+    }
+
+    .btn {
+      height: 34px;
+      padding: 0 12px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
       cursor: pointer;
-      transition: border-color 180ms var(--ease-out), background 180ms var(--ease-out);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background-color 160ms var(--ease), border-color 160ms var(--ease);
+      white-space: nowrap;
     }
 
     .btn:hover {
-      border-color: var(--accent-sky);
-      background: #17253d;
+      background: var(--bg-hover);
+      border-color: var(--text-muted);
     }
 
-    main {
-      max-width: 1320px;
+    .btn:focus-visible, .nav-tab:focus-visible, select:focus-visible {
+      outline: 2px solid var(--accent-amber);
+      outline-offset: -2px;
+    }
+
+    .btn-primary {
+      background: var(--accent-amber);
+      border-color: var(--accent-amber);
+      color: #070B14;
+    }
+
+    .btn-primary:hover {
+      background: #FBBF24;
+      border-color: #FBBF24;
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    /* Main Container */
+    .container {
+      max-width: 1480px;
       margin: 0 auto;
-      padding: 28px 32px 64px;
+      padding: 0 24px 48px;
     }
 
-    .view-panel { display: none; }
-    .view-panel.active { display: block; }
-
+    /* Hairline KPI Strip */
     .kpi-strip {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-      border-top: 1px solid var(--border-hairline);
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      border-left: 1px solid var(--border-hairline);
+      border-right: 1px solid var(--border-hairline);
       border-bottom: 1px solid var(--border-hairline);
-      margin-bottom: 32px;
+      background: var(--bg-surface);
     }
 
     .kpi-cell {
-      padding: 16px 20px;
+      padding: 18px 20px;
       border-right: 1px solid var(--border-hairline);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
     }
 
-    .kpi-cell:last-child { border-right: none; }
+    .kpi-cell:last-child {
+      border-right: none;
+    }
 
     .kpi-label {
-      font-size: 0.72rem;
+      font-size: 11px;
+      font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.08em;
       color: var(--text-muted);
-      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
     }
 
     .kpi-value {
-      font-size: 1.3rem;
-      font-weight: 600;
+      font-family: var(--font-mono);
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
       color: var(--text-primary);
     }
 
     .kpi-sub {
-      font-size: 0.78rem;
+      font-size: 12px;
       color: var(--text-secondary);
-      margin-top: 4px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Badges & Status Pills (High Contrast, No Gray on Color) */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      border: 1px solid transparent;
+    }
+
+    .pill-bull { background: var(--bull-tint); color: #34D399; border-color: rgba(16, 185, 129, 0.35); }
+    .pill-bear { background: var(--bear-tint); color: #FB7185; border-color: rgba(244, 63, 94, 0.35); }
+    .pill-amber { background: var(--accent-amber-tint); color: #FBBF24; border-color: rgba(245, 158, 11, 0.35); }
+    .pill-info { background: var(--info-tint); color: #7DD3FC; border-color: rgba(56, 189, 248, 0.35); }
+    .pill-neutral { background: var(--bg-elevated); color: var(--text-secondary); border-color: var(--border-hairline); }
+
+    /* Sections */
+    .section {
+      margin-top: 24px;
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-surface);
     }
 
     .section-header {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      margin-bottom: 14px;
-      padding-bottom: 8px;
+      padding: 12px 20px;
       border-bottom: 1px solid var(--border-hairline);
+      background: var(--bg-elevated);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
     }
 
-    .section-header h2 {
-      font-size: 1rem;
-      font-weight: 600;
-      letter-spacing: -0.01em;
+    .section-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
     }
 
-    .section-header span {
-      font-size: 0.78rem;
-      color: var(--text-secondary);
+    .section-meta {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
     }
 
-    .grid-2 {
+    /* Split Grid */
+    .split-grid {
       display: grid;
-      grid-template-columns: 1.25fr 0.75fr;
-      gap: 32px;
-      margin-bottom: 36px;
+      grid-template-columns: 1.35fr 1fr;
+      margin-top: 24px;
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-surface);
     }
 
-    @media (max-width: 960px) {
-      .grid-2 { grid-template-columns: 1fr; }
-      header { padding: 14px 18px; }
-      main { padding: 20px 18px 48px; }
+    .split-pane {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .split-pane:first-child {
+      border-right: 1px solid var(--border-hairline);
+    }
+
+    /* Data Tables */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
     }
 
     table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 0.85rem;
+      text-align: left;
     }
 
-    th {
-      text-align: left;
-      font-family: "IBM Plex Mono", monospace;
-      font-size: 0.72rem;
+    thead th {
+      padding: 10px 14px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.06em;
       color: var(--text-muted);
-      padding: 10px 12px;
+      background: var(--bg-canvas);
       border-bottom: 1px solid var(--border-hairline);
+      white-space: nowrap;
     }
 
-    td {
-      padding: 11px 12px;
-      border-bottom: 1px solid rgba(30, 45, 71, 0.55);
+    tbody td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border-hairline);
+      font-size: 13px;
+      color: var(--text-secondary);
+      vertical-align: middle;
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    tbody tr:hover {
+      background: var(--bg-hover);
+    }
+
+    .td-ticker {
+      font-family: var(--font-mono);
+      font-weight: 700;
       color: var(--text-primary);
-      vertical-align: top;
+      white-space: nowrap;
     }
 
-    tr:hover td {
-      background: rgba(18, 29, 48, 0.6);
+    .td-num {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }
 
-    .tag {
-      display: inline-block;
-      padding: 2px 8px;
-      font-family: "IBM Plex Mono", monospace;
-      font-size: 0.72rem;
-      font-weight: 500;
-      border: 1px solid transparent;
-    }
+    .pos { color: #34D399; }
+    .neg { color: #FB7185; }
 
-    .tag-bull { color: #5eead4; background: rgba(45, 212, 191, 0.1); border-color: rgba(45, 212, 191, 0.3); }
-    .tag-bear { color: #fda4af; background: rgba(244, 63, 94, 0.1); border-color: rgba(244, 63, 94, 0.3); }
-    .tag-neutral { color: #fcd34d; background: rgba(245, 158, 11, 0.1); border-color: rgba(245, 158, 11, 0.3); }
-
-    .brief-box {
-      background: var(--bg-surface);
-      border: 1px solid var(--border-hairline);
-      padding: 16px 18px;
-      font-family: "IBM Plex Mono", monospace;
-      font-size: 0.78rem;
+    /* Brief Terminal */
+    .brief-pre {
+      padding: 20px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.65;
       color: var(--text-secondary);
       white-space: pre-wrap;
-      max-height: 360px;
+      word-break: break-word;
+      max-height: 520px;
       overflow-y: auto;
+      background: var(--bg-canvas);
     }
 
-    .news-list {
+    /* Macro Wire */
+    .headline-list {
       list-style: none;
-      border-top: 1px solid var(--border-hairline);
-      margin-bottom: 36px;
     }
 
-    .news-list li {
-      padding: 12px 4px;
-      border-bottom: 1px solid rgba(30, 45, 71, 0.55);
-      font-size: 0.88rem;
-      color: var(--text-primary);
+    .headline-item {
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--border-hairline);
+      font-size: 13px;
+      color: var(--text-secondary);
       display: flex;
-      gap: 12px;
-      align-items: baseline;
+      gap: 10px;
+      align-items: flex-start;
     }
 
-    .news-idx {
-      color: var(--accent-teal);
-      font-family: "IBM Plex Mono", monospace;
-      font-size: 0.74rem;
-      min-width: 24px;
+    .headline-item:last-child {
+      border-bottom: none;
     }
 
-    .tabs {
+    .headline-idx {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--accent-amber);
+      padding-top: 2px;
+      flex-shrink: 0;
+    }
+
+    /* Risk Bar */
+    .risk-meter {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border-hairline);
       display: flex;
+      flex-direction: column;
       gap: 8px;
+    }
+
+    .risk-track {
+      height: 6px;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-hairline);
+      overflow: hidden;
+    }
+
+    .risk-fill {
+      height: 100%;
+      background: var(--accent-amber);
+      transition: width 250ms var(--ease);
+    }
+
+    /* Filter Toolbar */
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    select {
+      height: 32px;
+      padding: 0 10px;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-strong);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    /* Validation Grid */
+    .val-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      border-top: 1px solid var(--border-hairline);
+    }
+
+    .val-col {
+      padding: 18px 20px;
+      border-right: 1px solid var(--border-hairline);
+    }
+
+    .val-col:last-child {
+      border-right: none;
+    }
+
+    .val-col-title {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent-amber);
       margin-bottom: 12px;
     }
 
-    .tab-btn {
-      background: transparent;
-      border: 1px solid var(--border-hairline);
-      color: var(--text-secondary);
-      padding: 5px 12px;
-      font-family: "IBM Plex Mono", monospace;
-      font-size: 0.75rem;
-      cursor: pointer;
-      transition: all 180ms var(--ease-out);
+    .kv-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
     }
 
-    .tab-btn.active {
-      border-color: var(--accent-teal);
-      color: var(--text-primary);
-      background: rgba(45, 212, 191, 0.08);
+    .kv-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-size: 12.5px;
+      border-bottom: 1px dashed rgba(148, 163, 184, 0.12);
+      padding-bottom: 5px;
+    }
+
+    .kv-row:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+
+    .kv-k { color: var(--text-muted); }
+    .kv-v { font-family: var(--font-mono); font-weight: 600; color: var(--text-primary); }
+
+    /* Equity Curve SVG */
+    .chart-box {
+      padding: 18px 20px;
+      border-top: 1px solid var(--border-hairline);
+      background: var(--bg-canvas);
+    }
+
+    .chart-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+
+    svg.equity-svg {
+      width: 100%;
+      height: 190px;
+      display: block;
+    }
+
+    /* Watchlist strip */
+    .watchlist-strip {
+      padding: 14px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      border-top: 1px solid var(--border-hairline);
+      background: var(--bg-canvas);
     }
 
     .empty-state {
-      color: var(--text-secondary);
-      padding: 18px 0;
-      font-size: 0.85rem;
+      padding: 36px 20px;
+      text-align: center;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+    }
+
+    .hidden { display: none !important; }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      z-index: 60;
+      padding: 10px 16px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--accent-amber);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms var(--ease);
+    }
+
+    .toast.show { opacity: 1; }
+
+    @media (max-width: 1024px) {
+      .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .kpi-cell:nth-child(2) { border-right: none; }
+      .kpi-cell:nth-child(1), .kpi-cell:nth-child(2) { border-bottom: 1px solid var(--border-hairline); }
+      .split-grid { grid-template-columns: 1fr; }
+      .split-pane:first-child { border-right: none; border-bottom: 1px solid var(--border-hairline); }
+      .val-grid { grid-template-columns: 1fr; }
+      .val-col { border-right: none; border-bottom: 1px solid var(--border-hairline); }
+      .val-col:last-child { border-bottom: none; }
+      .brand-sub { display: none; }
+    }
+
+    @media (max-width: 640px) {
+      .topbar-inner { padding: 0 14px; }
+      .container { padding: 0 14px 36px; }
+      .kpi-strip { grid-template-columns: 1fr; }
+      .kpi-cell { border-right: none; border-bottom: 1px solid var(--border-hairline); }
+      .kpi-cell:last-child { border-bottom: none; }
+      .utc-clock { display: none; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; }
     }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <div class="pulse-dot"></div>
-      <h1>Multi-Agent Trading Desk</h1>
-      <nav class="nav-links" aria-label="Primary navigation">
-        <a href="/" id="nav-live" class="nav-link active" onclick="switchView('live', event)">Live Desk</a>
-        <a href="/history" id="nav-history" class="nav-link" onclick="switchView('history', event)">History & Backtest</a>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
+            <polyline points="16 7 22 7 22 13" />
+          </svg>
+        </div>
+        <span class="brand-title">Multi-Agent Trading Desk</span>
+        <span class="brand-sub">KRONOS · ATR-MOMENTUM · PAPER DESK</span>
+      </div>
+
+      <nav class="nav-tabs" aria-label="Primary views">
+        <button id="tab-live" class="nav-tab active" type="button" onclick="switchTab('live')">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          Live Desk
+        </button>
+        <button id="tab-history" class="nav-tab" type="button" onclick="switchTab('history')">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 3v18h18" />
+            <path d="M18 9l-5 5-4-4-3 3" />
+          </svg>
+          History &amp; Backtest
+        </button>
       </nav>
-    </div>
-    <div class="header-actions">
-      <button class="btn" onclick="resolvePending()">Resolve Matured</button>
-      <button class="btn" onclick="loadAll()">Refresh</button>
+
+      <div class="topbar-actions">
+        <span id="utc-clock" class="utc-clock">--:--:-- UTC</span>
+        <span id="mode-pill" class="pill pill-amber">PAPER</span>
+        <button class="btn" type="button" onclick="refreshAll()" title="Reload live data">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="23 4 23 10 17 10" />
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+          </svg>
+          Sync
+        </button>
+      </div>
     </div>
   </header>
 
-  <main>
-    <!-- VIEW 1: LIVE DESK (News, Next Signals, Morning Brief) -->
-    <div id="view-live" class="view-panel active">
-      <section class="kpi-strip">
-        <div class="kpi-cell">
-          <div class="kpi-label">Macro Regime</div>
-          <div class="kpi-value" id="kpi-regime">—</div>
-          <div class="kpi-sub mono" id="kpi-risk">Risk Score: —</div>
+  <main class="container">
+    <!-- KPI Strip -->
+    <section class="kpi-strip" aria-label="Desk status metrics">
+      <div class="kpi-cell">
+        <div class="kpi-label">
+          <span>Macro Regime</span>
+          <span id="kpi-run-id" class="mono">NO RUN</span>
         </div>
-        <div class="kpi-cell">
-          <div class="kpi-label">Active / Staged Signals</div>
-          <div class="kpi-value mono" id="kpi-staged">—</div>
-          <div class="kpi-sub mono" id="kpi-desk-mode">Paper Desk</div>
+        <div id="kpi-regime" class="kpi-value">—</div>
+        <div class="kpi-sub">
+          <span>Geo Risk:</span>
+          <span id="kpi-geo-risk" class="mono">—</span>
         </div>
-        <div class="kpi-cell">
-          <div class="kpi-label">Consensus & Risk Gate</div>
-          <div class="kpi-value mono" id="kpi-gates">—</div>
-          <div class="kpi-sub mono" id="kpi-rr">Min R:R —</div>
-        </div>
-        <div class="kpi-cell">
-          <div class="kpi-label">Last Run (UTC)</div>
-          <div class="kpi-value mono" id="kpi-last-run" style="font-size:1.05rem;">—</div>
-          <div class="kpi-sub mono" id="kpi-watchlist">Watchlist: —</div>
-        </div>
-      </section>
+      </div>
 
-      <section class="grid-2">
-        <div>
-          <div class="section-header">
-            <h2>Next Signals & Staged Setups</h2>
-            <span class="mono" id="orders-count">0 staged</span>
-          </div>
-          <div id="orders-container">
-            <p class="empty-state">Loading next signals...</p>
-          </div>
-
-          <div class="section-header" style="margin-top: 32px;">
-            <h2>Latest Market Outlook by Ticker</h2>
-            <span class="mono">Most recent scan</span>
-          </div>
-          <div id="latest-outlook-container">
-            <p class="empty-state">Loading ticker outlook...</p>
-          </div>
+      <div class="kpi-cell">
+        <div class="kpi-label">
+          <span>Staged Blueprints</span>
+          <span>09:25 DESK</span>
         </div>
-
-        <div>
-          <div class="section-header">
-            <h2>07:30 Morning Brief</h2>
-            <span class="mono" id="brief-name">—</span>
-          </div>
-          <div class="brief-box" id="brief-text">Loading morning brief...</div>
+        <div id="kpi-staged" class="kpi-value">0</div>
+        <div class="kpi-sub">
+          <span id="kpi-gate">Consensus Gate ≥ 70%</span>
         </div>
-      </section>
+      </div>
 
-      <section>
+      <div class="kpi-cell">
+        <div class="kpi-label">
+          <span>Ledger Predictions</span>
+          <span>LIVE AUDIT</span>
+        </div>
+        <div id="kpi-preds" class="kpi-value">0</div>
+        <div class="kpi-sub">
+          <span id="kpi-winrate">Resolved: 0 · Win Rate: —</span>
+        </div>
+      </div>
+
+      <div class="kpi-cell">
+        <div class="kpi-label">
+          <span>Risk Mandate</span>
+          <span>NON-NEGOTIABLE</span>
+        </div>
+        <div id="kpi-risk-rule" class="kpi-value">1.0% / 1:2.0</div>
+        <div class="kpi-sub">
+          <span>Max Equity Risk · Min R:R</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 1: LIVE DESK -->
+    <div id="view-live">
+      <section class="section">
         <div class="section-header">
-          <h2>Overnight Macro & News Wire</h2>
-          <span class="mono" id="news-count">0 headlines</span>
+          <h2 class="section-title">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="3" width="20" height="14" rx="1" />
+              <line x1="8" y1="21" x2="16" y2="21" />
+              <line x1="12" y1="17" x2="12" y2="21" />
+            </svg>
+            Staged Bracket Execution Blueprints
+          </h2>
+          <span id="orders-meta" class="section-meta">0 active orders</span>
         </div>
-        <div id="news-container">
-          <p class="empty-state">Loading macro headlines...</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Ticker</th>
+                <th>Side</th>
+                <th>Entry</th>
+                <th>Stop Loss</th>
+                <th>TP1 (2.2R)</th>
+                <th>TP2 / TP3</th>
+                <th>Units</th>
+                <th>Risk $</th>
+                <th>R:R</th>
+                <th>Invalidation Thesis</th>
+              </tr>
+            </thead>
+            <tbody id="orders-tbody">
+              <tr><td colspan="10" class="empty-state">Loading staged execution blueprints…</td></tr>
+            </tbody>
+          </table>
         </div>
       </section>
+
+      <div class="split-grid">
+        <section class="split-pane">
+          <div class="section-header">
+            <h2 class="section-title">07:30 Morning Brief</h2>
+            <div class="toolbar">
+              <span id="brief-filename" class="section-meta">—</span>
+              <button class="btn" type="button" onclick="copyBrief()">Copy Brief</button>
+            </div>
+          </div>
+          <pre id="brief-text" class="brief-pre">Loading morning brief…</pre>
+        </section>
+
+        <section class="split-pane">
+          <div class="section-header">
+            <h2 class="section-title">01:00 Macro Intelligence Wire</h2>
+            <span id="scout-ts" class="section-meta">—</span>
+          </div>
+          <div class="risk-meter">
+            <div class="kv-row" style="border:none;padding:0;">
+              <span class="kv-k">Geopolitical Escalation Index</span>
+              <span id="risk-score-label" class="kv-v">0.00 / 1.00</span>
+            </div>
+            <div class="risk-track">
+              <div id="risk-fill" class="risk-fill" style="width: 0%"></div>
+            </div>
+          </div>
+          <ul id="headlines-list" class="headline-list">
+            <li class="empty-state">No overnight headlines logged yet.</li>
+          </ul>
+          <div class="section-header" style="border-top: 1px solid var(--border-hairline);">
+            <h2 class="section-title">Monitored Universe</h2>
+            <span class="section-meta">8 Instruments</span>
+          </div>
+          <div id="watchlist-strip" class="watchlist-strip"></div>
+        </section>
+      </div>
     </div>
 
     <!-- VIEW 2: HISTORY & BACKTEST -->
-    <div id="view-history" class="view-panel">
-      <section class="kpi-strip">
-        <div class="kpi-cell">
-          <div class="kpi-label">Live Prediction Hit Rate</div>
-          <div class="kpi-value mono" id="kpi-live-wr">—</div>
-          <div class="kpi-sub mono" id="kpi-live-count">Logged: 0</div>
+    <div id="view-history" class="hidden">
+      <section class="section">
+        <div class="section-header">
+          <h2 class="section-title">Prediction vs. Reality Ledger</h2>
+          <div class="toolbar">
+            <select id="filter-ticker" aria-label="Filter by ticker" onchange="loadPredictions()">
+              <option value="">ALL TICKERS</option>
+              <option value="XAUUSD">XAUUSD</option>
+              <option value="EURUSD">EURUSD</option>
+              <option value="GBPUSD">GBPUSD</option>
+              <option value="USDJPY">USDJPY</option>
+              <option value="SPY">SPY</option>
+              <option value="QQQ">QQQ</option>
+              <option value="NVDA">NVDA</option>
+              <option value="BTCUSD">BTCUSD</option>
+            </select>
+            <select id="filter-status" aria-label="Filter by status" onchange="renderPredictions()">
+              <option value="">ALL STATUS</option>
+              <option value="STAGED">STAGED</option>
+              <option value="RESOLVED">RESOLVED</option>
+              <option value="FILTERED">FILTERED</option>
+            </select>
+            <button id="btn-resolve" class="btn btn-primary" type="button" onclick="resolveMatured()">
+              Resolve Matured Bars
+            </button>
+          </div>
         </div>
-        <div class="kpi-cell">
-          <div class="kpi-label">OOS Benchmark (2Y)</div>
-          <div class="kpi-value mono" id="kpi-oos-pf">—</div>
-          <div class="kpi-sub mono" id="kpi-oos-sub">Awaiting validation JSON</div>
-        </div>
-        <div class="kpi-cell">
-          <div class="kpi-label">Monte Carlo 95% Tail DD</div>
-          <div class="kpi-value mono" id="kpi-mc-dd">—</div>
-          <div class="kpi-sub mono" id="kpi-mc-pneg">P(Neg Return): —</div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Timestamp (UTC)</th>
+                <th>Ticker</th>
+                <th>Forecast</th>
+                <th>Consensus</th>
+                <th>Decision</th>
+                <th>Entry</th>
+                <th>SL / TP1</th>
+                <th>Status</th>
+                <th>Outcome</th>
+                <th>Realized PnL</th>
+              </tr>
+            </thead>
+            <tbody id="preds-tbody">
+              <tr><td colspan="10" class="empty-state">Loading prediction ledger…</td></tr>
+            </tbody>
+          </table>
         </div>
       </section>
 
-      <section style="margin-bottom: 40px;">
+      <section class="section">
         <div class="section-header">
-          <h2>Prediction vs. Reality Ledger</h2>
-          <span class="mono">Past Predictions vs. Resolved Market Outcomes</span>
+          <h2 class="section-title">5-Year Quantitative Validation Tearsheet</h2>
+          <span id="val-meta" class="section-meta">Loading validation suite…</span>
         </div>
-        <div class="tabs">
-          <button class="tab-btn active" onclick="setFilter('ALL', this)">All</button>
-          <button class="tab-btn" onclick="setFilter('RESOLVED', this)">Resolved Only</button>
-          <button class="tab-btn" onclick="setFilter('STAGED', this)">Open / Staged</button>
-        </div>
-        <div id="predictions-container">
-          <p class="empty-state">Loading prediction ledger...</p>
-        </div>
-      </section>
 
-      <section id="validation-section" style="display:none;">
-        <div class="section-header">
-          <h2>Multi-Year Backtest & Monte Carlo Benchmark</h2>
-          <span class="mono" id="val-symbol">XAUUSD</span>
+        <div id="val-content">
+          <div class="empty-state">Loading 5-year IS/OOS validation metrics…</div>
         </div>
-        <div id="validation-container"></div>
       </section>
     </div>
   </main>
 
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
   <script>
-    let allPredictions = [];
-    let currentFilter = 'ALL';
+    let _predictionsCache = [];
+    let _briefRaw = "";
 
-    function switchView(view, event) {
-      if (event) event.preventDefault();
-      const isHistory = view === 'history';
-      document.getElementById('view-live').classList.toggle('active', !isHistory);
-      document.getElementById('view-history').classList.toggle('active', isHistory);
-      document.getElementById('nav-live').classList.toggle('active', !isHistory);
-      document.getElementById('nav-history').classList.toggle('active', isHistory);
-      const targetPath = isHistory ? '/history' : '/';
+    function updateClock() {
+      const now = new Date();
+      document.getElementById("utc-clock").textContent =
+        now.toISOString().slice(11, 19) + " UTC";
+    }
+    setInterval(updateClock, 1000);
+    updateClock();
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    function switchTab(tab) {
+      const isLive = tab === "live";
+      document.getElementById("view-live").classList.toggle("hidden", !isLive);
+      document.getElementById("view-history").classList.toggle("hidden", isLive);
+      document.getElementById("tab-live").classList.toggle("active", isLive);
+      document.getElementById("tab-history").classList.toggle("active", !isLive);
+      const targetPath = isLive ? "/" : "/history";
       if (window.location.pathname !== targetPath) {
-        window.history.pushState({ view }, '', targetPath);
+        window.history.replaceState({}, "", targetPath);
       }
     }
 
-    window.addEventListener('popstate', () => {
-      switchView(window.location.pathname === '/history' ? 'history' : 'live');
-    });
-
-    function fmtNum(v, d = 2) {
-      if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
-      return Number(v).toFixed(d);
+    function fmtNum(v, dec = 2) {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+      return Number(v).toLocaleString("en-US", {
+        minimumFractionDigits: dec,
+        maximumFractionDigits: dec,
+      });
     }
 
-    function dirTag(dir) {
-      const u = String(dir || '').toUpperCase();
-      if (u === 'BULLISH' || u === 'BUY') return `<span class="tag tag-bull">${u}</span>`;
-      if (u === 'BEARISH' || u === 'SELL') return `<span class="tag tag-bear">${u}</span>`;
-      return `<span class="tag tag-neutral">${u || 'NEUTRAL'}</span>`;
+    function fmtPrice(v, ticker = "") {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+      const dec = /EURUSD|GBPUSD/i.test(ticker) ? 5 : /USDJPY/i.test(ticker) ? 3 : 2;
+      return Number(v).toFixed(dec);
     }
 
-    function setFilter(f, btn) {
-      currentFilter = f;
-      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-      if (btn) btn.classList.add('active');
+    function escapeHtml(s) {
+      return String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
+    async function loadOverview() {
+      const res = await fetch("/api/overview");
+      const data = await res.json();
+
+      const run = data.latest_run || {};
+      const regime = run.market_regime || "Awaiting Run";
+      const geo = run.geopolitical_risk_score;
+
+      document.getElementById("kpi-regime").textContent = regime;
+      document.getElementById("kpi-run-id").textContent = run.run_id || "LOCAL FALLBACK";
+      document.getElementById("kpi-geo-risk").textContent =
+        geo !== undefined && geo !== null ? `${Number(geo).toFixed(2)} / 1.00` : "—";
+
+      const orders = data.staged_orders || [];
+      document.getElementById("kpi-staged").textContent = String(orders.length);
+      document.getElementById("orders-meta").textContent = `${orders.length} active orders`;
+
+      const stats = data.live_stats || {};
+      document.getElementById("kpi-preds").textContent = String(stats.total_logged ?? 0);
+      const wr = stats.resolved_win_rate_pct;
+      document.getElementById("kpi-winrate").textContent =
+        `Resolved: ${stats.resolved_count ?? 0} · Win Rate: ${wr !== null && wr !== undefined ? wr + "%" : "—"}`;
+
+      document.getElementById("kpi-gate").textContent =
+        `Consensus Gate ≥ ${Math.round((data.consensus_gate || 0.7) * 100)}%`;
+      document.getElementById("kpi-risk-rule").textContent =
+        `${((data.risk_per_trade_pct || 0.01) * 100).toFixed(1)}% / 1:${Number(data.min_reward_to_risk || 2).toFixed(1)}`;
+      document.getElementById("mode-pill").textContent = data.paper_mode ? "PAPER" : "LIVE";
+
+      // Staged Orders Table
+      const tbody = document.getElementById("orders-tbody");
+      if (!orders.length) {
+        tbody.innerHTML = `<tr><td colspan="10" class="empty-state">No staged bracket orders for the current session (Cash is a position).</td></tr>`;
+      } else {
+        tbody.innerHTML = orders.map(o => {
+          const tkr = o.ticker || "";
+          const side = String(o.action || "BUY").toUpperCase();
+          const sideCls = side === "BUY" ? "pill-bull" : "pill-bear";
+          return `
+            <tr>
+              <td class="td-ticker">${escapeHtml(tkr)}</td>
+              <td><span class="pill ${sideCls}">${escapeHtml(side)}</span></td>
+              <td class="td-num">${fmtPrice(o.entry_price, tkr)}</td>
+              <td class="td-num neg">${fmtPrice(o.stop_loss, tkr)}</td>
+              <td class="td-num pos">${fmtPrice(o.take_profit_1, tkr)}</td>
+              <td class="td-num">${fmtPrice(o.take_profit_2, tkr)} / ${fmtPrice(o.take_profit_3, tkr)}</td>
+              <td class="td-num">${fmtNum(o.position_units, 2)}</td>
+              <td class="td-num">$${fmtNum(o.dollar_risk, 2)}</td>
+              <td class="td-num">1:${fmtNum(o.reward_to_risk, 1)}</td>
+              <td style="max-width:300px;color:var(--text-muted);font-size:12px;">${escapeHtml(o.why_this_could_fail || "—")}</td>
+            </tr>`;
+        }).join("");
+      }
+
+      // Brief
+      _briefRaw = (run.brief_text || data.latest_brief_text || "").trim();
+      document.getElementById("brief-filename").textContent = data.latest_brief_file || run.run_id || "snapshot";
+      document.getElementById("brief-text").textContent =
+        _briefRaw || "No morning brief generated yet. Run scripts/run_pipeline.py to populate.";
+
+      // Macro Wire
+      document.getElementById("scout-ts").textContent = run.timestamp_utc
+        ? run.timestamp_utc.slice(0, 19).replace("T", " ") + " UTC"
+        : "—";
+      const riskVal = Math.max(0, Math.min(1, Number(geo || 0)));
+      document.getElementById("risk-score-label").textContent = `${riskVal.toFixed(2)} / 1.00`;
+      document.getElementById("risk-fill").style.width = `${Math.round(riskVal * 100)}%`;
+
+      const headlines = run.headlines || [];
+      const hList = document.getElementById("headlines-list");
+      if (!headlines.length) {
+        hList.innerHTML = `<li class="empty-state">No overnight headlines persisted in latest run.</li>`;
+      } else {
+        hList.innerHTML = headlines.slice(0, 8).map((h, i) => `
+          <li class="headline-item">
+            <span class="headline-idx">${String(i + 1).padStart(2, "0")}</span>
+            <span>${escapeHtml(h)}</span>
+          </li>`).join("");
+      }
+
+      // Watchlist
+      const wl = data.watchlist || [];
+      document.getElementById("watchlist-strip").innerHTML = wl
+        .map(t => `<span class="pill pill-neutral">${escapeHtml(t)}</span>`)
+        .join("");
+    }
+
+    async function loadPredictions() {
+      const tkr = document.getElementById("filter-ticker").value;
+      const url = tkr ? `/api/predictions?ticker=${encodeURIComponent(tkr)}&limit=250` : "/api/predictions?limit=250";
+      const res = await fetch(url);
+      const data = await res.json();
+      _predictionsCache = data.predictions || [];
       renderPredictions();
-    }
-
-    function renderLatestOutlook() {
-      const el = document.getElementById('latest-outlook-container');
-      if (!allPredictions.length) {
-        el.innerHTML = '<p class="empty-state">No scan results logged yet. Run <code>scripts/run_pipeline.py</code> to generate the next market outlook.</p>';
-        return;
-      }
-      const latestRunId = allPredictions[0].run_id;
-      const latestRows = allPredictions.filter(r => r.run_id === latestRunId);
-      let html = `<table><thead><tr>
-        <th>Ticker</th><th>Direction Bias</th><th>Consensus</th><th>Signal</th><th>Entry / SL / TP1</th>
-      </tr></thead><tbody>`;
-      for (const r of latestRows) {
-        const levels = `${fmtNum(r.entry_price, 2)} / ${fmtNum(r.stop_loss, 2)} / ${fmtNum(r.tp1, 2)}`;
-        html += `<tr>
-          <td class="mono">${r.ticker}</td>
-          <td>${dirTag(r.predicted_direction)}</td>
-          <td class="mono">${fmtNum((r.consensus_score || 0) * 100, 1)}%</td>
-          <td>${dirTag(r.decision)}</td>
-          <td class="mono">${levels}</td>
-        </tr>`;
-      }
-      html += '</tbody></table>';
-      el.innerHTML = html;
     }
 
     function renderPredictions() {
-      const container = document.getElementById('predictions-container');
-      const rows = allPredictions.filter(r => currentFilter === 'ALL' ? true : r.status === currentFilter);
+      const statusFilter = document.getElementById("filter-status").value;
+      const rows = statusFilter
+        ? _predictionsCache.filter(r => String(r.status || "").toUpperCase() === statusFilter)
+        : _predictionsCache;
+
+      const tbody = document.getElementById("preds-tbody");
       if (!rows.length) {
-        container.innerHTML = `<p class="empty-state">No logged predictions yet for this filter.</p>`;
+        tbody.innerHTML = `<tr><td colspan="10" class="empty-state">No prediction records match this filter yet. Run scripts/run_pipeline.py to log live forecasts.</td></tr>`;
         return;
       }
-      let html = `<table><thead><tr>
-        <th>Timestamp (UTC)</th><th>Ticker</th><th>Bias</th><th>Consensus</th>
-        <th>Decision</th><th>Entry / SL / TP1</th><th>Actual Outcome</th><th>Realized %</th>
-      </tr></thead><tbody>`;
-      for (const r of rows) {
-        const levels = `${fmtNum(r.entry_price, 2)} / ${fmtNum(r.stop_loss, 2)} / ${fmtNum(r.tp1, 2)}`;
-        const actual = r.actual_outcome ? `${r.actual_outcome} @ ${fmtNum(r.actual_exit_price, 2)}` : r.status;
-        const pnl = r.realized_pnl !== null && r.realized_pnl !== undefined ? `${Number(r.realized_pnl) >= 0 ? '+' : ''}${fmtNum(r.realized_pnl, 2)}%` : '—';
-        html += `<tr>
-          <td class="mono">${String(r.timestamp_utc || '').slice(0, 16).replace('T', ' ')}</td>
-          <td class="mono">${r.ticker}</td>
-          <td>${dirTag(r.predicted_direction)}</td>
-          <td class="mono">${fmtNum((r.consensus_score || 0) * 100, 1)}%</td>
-          <td>${dirTag(r.decision)}</td>
-          <td class="mono">${levels}</td>
-          <td class="mono">${actual}</td>
-          <td class="mono">${pnl}</td>
-        </tr>`;
-      }
-      html += '</tbody></table>';
-      container.innerHTML = html;
-    }
 
-    async function resolvePending() {
-      await fetch('/api/resolve', { method: 'POST' });
-      await loadAll();
-    }
+      tbody.innerHTML = rows.map(r => {
+        const tkr = r.ticker || "";
+        const dir = String(r.predicted_direction || "NEUTRAL").toUpperCase();
+        const dirCls = dir === "BULLISH" ? "pill-bull" : dir === "BEARISH" ? "pill-bear" : "pill-neutral";
+        const dec = String(r.decision || "HOLD").toUpperCase();
+        const decCls = dec === "BUY" ? "pill-bull" : dec === "SELL" ? "pill-bear" : "pill-neutral";
+        const st = String(r.status || "STAGED").toUpperCase();
+        const stCls = st === "RESOLVED" ? "pill-info" : st === "STAGED" ? "pill-amber" : "pill-neutral";
+        const pnl = r.realized_pnl;
+        const pnlHtml = pnl === null || pnl === undefined
+          ? `<span class="td-num" style="color:var(--text-muted)">—</span>`
+          : `<span class="td-num ${Number(pnl) >= 0 ? "pos" : "neg"}">${Number(pnl) >= 0 ? "+" : ""}${Number(pnl).toFixed(2)}%</span>`;
 
-    async function loadAll() {
-      const [ovRes, prRes, valRes] = await Promise.all([
-        fetch('/api/overview').then(r => r.json()),
-        fetch('/api/predictions').then(r => r.json()),
-        fetch('/api/validation').then(r => r.json()),
-      ]);
-
-      const run = ovRes.latest_run;
-      const orders = ovRes.staged_orders || [];
-
-      document.getElementById('kpi-regime').textContent = run ? run.market_regime : 'Neutral';
-      document.getElementById('kpi-risk').textContent = `Risk Score: ${run ? fmtNum(run.geopolitical_risk_score, 2) : '—'}`;
-      document.getElementById('kpi-staged').textContent = `${orders.length} staged`;
-      document.getElementById('kpi-desk-mode').textContent = ovRes.paper_mode ? 'Alpaca Paper Mode' : 'Live Mode';
-      document.getElementById('kpi-gates').textContent = `${fmtNum((ovRes.consensus_gate || 0.7) * 100, 0)}% / ${fmtNum((ovRes.risk_per_trade_pct || 0.01) * 100, 1)}%`;
-      document.getElementById('kpi-rr').textContent = `Min R:R 1:${fmtNum(ovRes.min_reward_to_risk || 2.0, 1)}`;
-      document.getElementById('kpi-last-run').textContent = run ? String(run.timestamp_utc || '').slice(0, 16).replace('T', ' ') : 'Awaiting run';
-      document.getElementById('kpi-watchlist').textContent = `Watchlist: ${(ovRes.watchlist || []).length} assets`;
-
-      document.getElementById('brief-name').textContent = ovRes.latest_brief_file || 'No brief yet';
-      document.getElementById('brief-text').textContent = ovRes.latest_brief_text || 'Run scripts/run_pipeline.py to generate a morning brief.';
-
-      document.getElementById('orders-count').textContent = `${orders.length} staged`;
-      const ordersEl = document.getElementById('orders-container');
-      if (!orders.length) {
-        ordersEl.innerHTML = '<p class="empty-state">No staged setups in the latest brief (Cash is a Position).</p>';
-      } else {
-        let oHtml = `<table><thead><tr><th>Ticker</th><th>Action</th><th>Qty</th><th>Entry / SL / TP1</th><th>Status</th><th>Risk Note</th></tr></thead><tbody>`;
-        for (const o of orders) {
-          oHtml += `<tr>
-            <td class="mono">${o.ticker}</td>
-            <td>${dirTag(o.action)}</td>
-            <td class="mono">${fmtNum(o.quantity, 2)}</td>
-            <td class="mono">${fmtNum(o.entry_price, 2)} / ${fmtNum(o.stop_loss, 2)} / ${fmtNum(o.take_profit_1, 2)}</td>
-            <td class="mono">${o.status || 'STAGED'}</td>
-            <td style="color:var(--text-secondary);font-size:0.78rem;">${o.why_this_could_fail || '—'}</td>
+        return `
+          <tr>
+            <td class="td-num" style="font-size:12px;">${escapeHtml((r.timestamp_utc || "").slice(0, 16).replace("T", " "))}</td>
+            <td class="td-ticker">${escapeHtml(tkr)}</td>
+            <td><span class="pill ${dirCls}">${escapeHtml(dir)}</span></td>
+            <td class="td-num">${fmtNum((r.consensus_score || 0) * 100, 1)}%</td>
+            <td><span class="pill ${decCls}">${escapeHtml(dec)}</span></td>
+            <td class="td-num">${fmtPrice(r.entry_price, tkr)}</td>
+            <td class="td-num">${fmtPrice(r.stop_loss, tkr)} / ${fmtPrice(r.tp1, tkr)}</td>
+            <td><span class="pill ${stCls}">${escapeHtml(st)}</span></td>
+            <td class="td-num">${escapeHtml(r.actual_outcome || "PENDING")}</td>
+            <td>${pnlHtml}</td>
           </tr>`;
-        }
-        oHtml += '</tbody></table>';
-        ordersEl.innerHTML = oHtml;
-      }
+      }).join("");
+    }
 
-      const headlines = (run && Array.isArray(run.headlines)) ? run.headlines : [];
-      document.getElementById('news-count').textContent = `${headlines.length} headlines`;
-      const newsEl = document.getElementById('news-container');
-      if (!headlines.length) {
-        newsEl.innerHTML = '<p class="empty-state">No macro headlines recorded yet.</p>';
-      } else {
-        let nHtml = '<ul class="news-list">';
-        headlines.forEach((h, idx) => {
-          nHtml += `<li><span class="news-idx">${String(idx + 1).padStart(2, '0')}</span><span>${h}</span></li>`;
-        });
-        nHtml += '</ul>';
-        newsEl.innerHTML = nHtml;
-      }
-
-      allPredictions = prRes.predictions || [];
-      renderLatestOutlook();
-      renderPredictions();
-
-      document.getElementById('kpi-live-wr').textContent = ovRes.live_stats.resolved_win_rate_pct !== null ? `${ovRes.live_stats.resolved_win_rate_pct}%` : 'Pending';
-      document.getElementById('kpi-live-count').textContent = `Logged: ${ovRes.live_stats.total_logged} (${ovRes.live_stats.resolved_count} resolved)`;
-
-      if (valRes.available && valRes.validation) {
-        const v = valRes.validation;
-        document.getElementById('validation-section').style.display = 'block';
-        document.getElementById('val-symbol').textContent = `${v.symbol} (${v.fast_mode ? 'Fast' : 'Full Multi-Year'})`;
-        const oos = v.out_of_sample || {};
-        const isUp = v.in_sample || {};
-        const mc = (v.monte_carlo && v.monte_carlo.out_of_sample) ? v.monte_carlo.out_of_sample : (v.monte_carlo || {});
-        document.getElementById('kpi-oos-pf').textContent = `PF ${fmtNum(oos.profit_factor, 2)} · SR ${fmtNum(oos.sharpe_ratio, 2)}`;
-        document.getElementById('kpi-oos-sub').textContent = `${oos.trades_executed || 0} trades · Net $${fmtNum(oos.total_pnl_dollars, 0)}`;
-        document.getElementById('kpi-mc-dd').textContent = `${fmtNum(mc.dd_95_pct, 2)}%`;
-        document.getElementById('kpi-mc-pneg').textContent = `P(Neg): ${fmtNum((mc.prob_negative_return || 0) * 100, 1)}% (${mc.n_simulations || 0} sims)`;
-
-        document.getElementById('validation-container').innerHTML = `<table>
-          <thead><tr><th>Window</th><th>Period</th><th>Trades</th><th>Win Rate</th><th>Profit Factor</th><th>Sharpe</th><th>Max DD</th><th>Net PnL</th></tr></thead>
-          <tbody>
-            <tr><td class="mono">3Y In-Sample</td><td class="mono">${isUp.start_date || ''} → ${isUp.end_date || ''}</td><td class="mono">${isUp.trades_executed || 0}</td><td class="mono">${fmtNum(isUp.win_rate_pct, 2)}%</td><td class="mono">${fmtNum(isUp.profit_factor, 2)}</td><td class="mono">${fmtNum(isUp.sharpe_ratio, 2)}</td><td class="mono">${fmtNum(isUp.max_drawdown_pct, 2)}%</td><td class="mono">$${fmtNum(isUp.total_pnl_dollars, 2)}</td></tr>
-            <tr><td class="mono">2Y Frozen OOS</td><td class="mono">${oos.start_date || ''} → ${oos.end_date || ''}</td><td class="mono">${oos.trades_executed || 0}</td><td class="mono">${fmtNum(oos.win_rate_pct, 2)}%</td><td class="mono">${fmtNum(oos.profit_factor, 2)}</td><td class="mono">${fmtNum(oos.sharpe_ratio, 2)}</td><td class="mono">${fmtNum(oos.max_drawdown_pct, 2)}%</td><td class="mono">$${fmtNum(oos.total_pnl_dollars, 2)}</td></tr>
-          </tbody>
-        </table>`;
+    async function resolveMatured() {
+      const btn = document.getElementById("btn-resolve");
+      btn.disabled = true;
+      btn.textContent = "Resolving…";
+      try {
+        const res = await fetch("/api/resolve", { method: "POST" });
+        const data = await res.json();
+        showToast(`Resolved ${data.resolved_now ?? 0} matured prediction(s).`);
+        await Promise.all([loadOverview(), loadPredictions()]);
+      } catch (e) {
+        showToast("Resolution request failed.");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Resolve Matured Bars";
       }
     }
 
-    switchView(window.location.pathname === '/history' ? 'history' : 'live');
-    loadAll();
+    function buildEquitySvg(tradeLog) {
+      if (!tradeLog || !tradeLog.length) return "";
+      let equity = 100000;
+      const pts = [equity];
+      for (const t of tradeLog) {
+        equity += Number(t.dollar_pnl || 0);
+        pts.push(equity);
+      }
+      const minV = Math.min(...pts);
+      const maxV = Math.max(...pts);
+      const span = Math.max(maxV - minV, 1);
+      const W = 900, H = 170, pad = 12;
+
+      const coords = pts.map((v, i) => {
+        const x = pad + (i / (pts.length - 1)) * (W - pad * 2);
+        const y = H - pad - ((v - minV) / span) * (H - pad * 2);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(" ");
+
+      const baseY = H - pad - ((100000 - minV) / span) * (H - pad * 2);
+      const finalPnl = equity - 100000;
+
+      return `
+        <div class="chart-box">
+          <div class="chart-header">
+            <span class="section-title" style="font-size:11px;color:var(--text-secondary);">
+              Frozen Out-of-Sample Equity Curve (${tradeLog.length} trades · Start $100,000)
+            </span>
+            <span class="mono ${finalPnl >= 0 ? "pos" : "neg"}" style="font-size:12px;font-weight:700;">
+              End: $${fmtNum(equity, 0)} (${finalPnl >= 0 ? "+" : ""}$${fmtNum(finalPnl, 0)})
+            </span>
+          </div>
+          <svg class="equity-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Out-of-sample equity curve">
+            <line x1="${pad}" y1="${baseY.toFixed(1)}" x2="${W - pad}" y2="${baseY.toFixed(1)}" stroke="rgba(148,163,184,0.25)" stroke-dasharray="4 4" />
+            <polyline fill="none" stroke="#10B981" stroke-width="2.2" points="${coords}" />
+          </svg>
+        </div>`;
+    }
+
+    async function loadValidation() {
+      const res = await fetch("/api/validation");
+      const data = await res.json();
+      const box = document.getElementById("val-content");
+
+      if (!data.available || !data.validation) {
+        document.getElementById("val-meta").textContent = "Unavailable";
+        box.innerHTML = `<div class="empty-state">No validation report found. Run scripts/run_validation_suite.py to generate.</div>`;
+        return;
+      }
+
+      const v = data.validation;
+      const is = v.in_sample || {};
+      const oos = v.out_of_sample || {};
+      const mc = (v.monte_carlo && v.monte_carlo.out_of_sample) || v.monte_carlo || {};
+      const stressOos = (v.cost_stress && v.cost_stress.out_of_sample) || {};
+
+      document.getElementById("val-meta").textContent =
+        `${v.symbol || "XAUUSD"} · Generated ${(v.generated_at_utc || "").slice(0, 10)}`;
+
+      const stressRows = Object.keys(stressOos)
+        .sort((a, b) => Number(a) - Number(b))
+        .map(k => {
+          const r = stressOos[k];
+          return `
+            <tr>
+              <td class="td-num">${Number(r.multiplier || k).toFixed(1)}×</td>
+              <td class="td-num">${r.trades ?? "—"}</td>
+              <td class="td-num">${fmtNum(r.win_rate_pct, 2)}%</td>
+              <td class="td-num">${fmtNum(r.profit_factor, 2)}</td>
+              <td class="td-num ${Number(r.net_pnl) >= 0 ? "pos" : "neg"}">+$${fmtNum(r.net_pnl, 0)}</td>
+              <td class="td-num">${fmtNum(r.max_drawdown_pct, 2)}%</td>
+              <td class="td-num">${fmtNum(r.sharpe_ratio, 2)}</td>
+            </tr>`;
+        }).join("");
+
+      box.innerHTML = `
+        <div class="val-grid">
+          <div class="val-col">
+            <div class="val-col-title">In-Sample (${is.start_date || ""} → ${is.end_date || ""})</div>
+            <div class="kv-list">
+              <div class="kv-row"><span class="kv-k">Trades Executed</span><span class="kv-v">${is.trades_executed ?? "—"}</span></div>
+              <div class="kv-row"><span class="kv-k">Win Rate</span><span class="kv-v">${fmtNum(is.win_rate_pct, 2)}%</span></div>
+              <div class="kv-row"><span class="kv-k">Profit Factor</span><span class="kv-v">${fmtNum(is.profit_factor, 2)}</span></div>
+              <div class="kv-row"><span class="kv-k">Net PnL</span><span class="kv-v pos">+$${fmtNum(is.total_pnl_dollars, 2)}</span></div>
+              <div class="kv-row"><span class="kv-k">Max Drawdown</span><span class="kv-v">${fmtNum(is.max_drawdown_pct, 2)}%</span></div>
+              <div class="kv-row"><span class="kv-k">Sharpe Ratio</span><span class="kv-v">${fmtNum(is.sharpe_ratio, 2)}</span></div>
+            </div>
+          </div>
+
+          <div class="val-col">
+            <div class="val-col-title">Frozen Out-of-Sample (${oos.start_date || ""} → ${oos.end_date || ""})</div>
+            <div class="kv-list">
+              <div class="kv-row"><span class="kv-k">Trades Executed</span><span class="kv-v">${oos.trades_executed ?? "—"}</span></div>
+              <div class="kv-row"><span class="kv-k">Win Rate</span><span class="kv-v pos">${fmtNum(oos.win_rate_pct, 2)}%</span></div>
+              <div class="kv-row"><span class="kv-k">Profit Factor</span><span class="kv-v pos">${fmtNum(oos.profit_factor, 2)}</span></div>
+              <div class="kv-row"><span class="kv-k">Net PnL</span><span class="kv-v pos">+$${fmtNum(oos.total_pnl_dollars, 2)}</span></div>
+              <div class="kv-row"><span class="kv-k">Max Drawdown</span><span class="kv-v">${fmtNum(oos.max_drawdown_pct, 2)}%</span></div>
+              <div class="kv-row"><span class="kv-k">Sharpe Ratio</span><span class="kv-v">${fmtNum(oos.sharpe_ratio, 2)}</span></div>
+            </div>
+          </div>
+
+          <div class="val-col">
+            <div class="val-col-title">Bootstrap Monte Carlo (${mc.n_simulations || 1000} Sims · OOS)</div>
+            <div class="kv-list">
+              <div class="kv-row"><span class="kv-k">Prob(Negative Return)</span><span class="kv-v pos">${fmtNum((mc.prob_negative_return || 0) * 100, 1)}%</span></div>
+              <div class="kv-row"><span class="kv-k">Return (P05 / P50 / P95)</span><span class="kv-v">${fmtNum(mc.return_p05_pct, 1)}% / ${fmtNum(mc.return_p50_pct, 1)}% / ${fmtNum(mc.return_p95_pct, 1)}%</span></div>
+              <div class="kv-row"><span class="kv-k">Profit Factor (P05 / P50)</span><span class="kv-v">${fmtNum(mc.pf_p05, 2)} / ${fmtNum(mc.pf_p50, 2)}</span></div>
+              <div class="kv-row"><span class="kv-k">Drawdown (P50 / P95 / P99)</span><span class="kv-v">${fmtNum(mc.dd_50_pct, 1)}% / ${fmtNum(mc.dd_95_pct, 1)}% / ${fmtNum(mc.dd_99_pct, 1)}%</span></div>
+              <div class="kv-row"><span class="kv-k">Sharpe (P05 / P50)</span><span class="kv-v">${fmtNum(mc.sharpe_p05, 2)} / ${fmtNum(mc.sharpe_p50, 2)}</span></div>
+            </div>
+          </div>
+        </div>
+
+        ${buildEquitySvg(oos.trade_log || [])}
+
+        <div class="section-header" style="border-top:1px solid var(--border-hairline);">
+          <h3 class="section-title">OOS Transaction Cost Stress Test (1.0× – 5.0× Spread/Slippage/Commission)</h3>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Cost Multiplier</th>
+                <th>Trades</th>
+                <th>Win Rate</th>
+                <th>Profit Factor</th>
+                <th>Net PnL</th>
+                <th>Max Drawdown</th>
+                <th>Sharpe</th>
+              </tr>
+            </thead>
+            <tbody>${stressRows || '<tr><td colspan="7" class="empty-state">No cost stress data.</td></tr>'}</tbody>
+          </table>
+        </div>`;
+    }
+
+    function copyBrief() {
+      if (!_briefRaw) return;
+      navigator.clipboard.writeText(_briefRaw).then(() => showToast("Morning brief copied."));
+    }
+
+    async function refreshAll() {
+      await Promise.all([loadOverview(), loadPredictions(), loadValidation()]);
+      showToast("Desk synchronized.");
+    }
+
+    (function init() {
+      if (window.location.pathname === "/history") {
+        switchTab("history");
+      }
+      Promise.all([loadOverview(), loadPredictions(), loadValidation()]);
+    })();
   </script>
 </body>
 </html>
