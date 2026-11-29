@@ -18,6 +18,7 @@ from web.ledger import (
     init_db,
     list_predictions,
     list_runs,
+    load_all_validations,
     load_fallback_artifacts,
     resolve_pending_predictions,
 )
@@ -105,3 +106,12 @@ def validation() -> Dict[str, Any]:
     if not val:
         return {"available": False}
     return {"available": True, "validation": val}
+
+
+@app.get("/api/validations")
+def all_validations() -> Dict[str, Any]:
+    """Return all per-symbol validation tearsheets keyed by symbol."""
+    data = load_all_validations()
+    if not data:
+        return {"available": False, "symbols": [], "validations": {}}
+    return {"available": True, "symbols": sorted(data.keys()), "validations": data}

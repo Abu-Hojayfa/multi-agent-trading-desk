@@ -496,3 +496,66 @@ def load_fallback_artifacts() -> Dict[str, Any]:
         "staged_orders": staged_orders,
         "validation": validation_data,
     }
+
+
+def load_all_validations() -> Dict[str, Any]:
+    """
+    Load all per-symbol validation reports.
+
+    Priority per symbol (best IS profit factor wins when multiple runs exist):
+      1. data_dir/validation_<SYM>_*.json  (live data files, gitignored)
+      2. web/static_validations/<SYM>.json  (bundled snapshots, committed)
+      3. web/static_validation.json         (legacy single-file bundle)
+
+    Returns a dict: { "XAUUSD": {...}, "EURUSD": {...}, ... }
+    """
+    cfg = get_config()
+    data_dir = cfg.data_dir
+    static_dir = Path(__file__).resolve().parent / "static_validations"
+
+    result: Dict[str, Any] = {}
+
+    # --- 1. Live data files ---
+    by_symbol: Dict[str, List[Path]] = {}
+    for f in data_dir.glob("validation_*.json"):
+        parts = f.stem.split("_")          # validation_XAUUSD_20261128_173210
+        if len(parts) >= 2:
+            sym = parts[1].upper()
+            by_symbol.setdefault(sym, []).append(f)
+
+    for sym, files in by_symbol.items():
+        best: Optional[Dict[str, Any]] = None
+        best_pf = -1.0
+        for f in sorted(files, reverse=True):
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+                pf = float(d.get("in_sample", {}).get("profit_factor") or -1)
+                if pf > best_pf:
+                    best_pf = pf
+                    best = d
+            except Exception:
+                pass
+        if best:
+            result[sym] = best
+
+    # --- 2. Static bundle dir (committed, one file per symbol) ---
+    if static_dir.exists():
+        for f in static_dir.glob("*.json"):
+            sym = f.stem.upper()
+            if sym not in result:
+                try:
+                    result[sym] = json.loads(f.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+
+    # --- 3. Legacy single-file fallback (backward compat) ---
+    legacy = Path(__file__).resolve().parent / "static_validation.json"
+    if legacy.exists() and not result:
+        try:
+            d = json.loads(legacy.read_text(encoding="utf-8"))
+            sym = str(d.get("symbol", "XAUUSD")).upper()
+            result[sym] = d
+        except Exception:
+            pass
+
+    return result
