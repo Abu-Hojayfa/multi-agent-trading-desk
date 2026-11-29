@@ -3,7 +3,7 @@ services:
     name: multi-agent-trading-desk
     runtime: python
     buildCommand: pip install -r requirements-web.txt
-    startCommand: python scripts/run_dashboard.py --host 0.0.0.0 --port $PORT
+    startCommand: python scripts/run_dashboard.py --host 0.0.0.0
     healthCheckPath: /api/health
     envVars:
       - key: ALPACA_API_KEY
