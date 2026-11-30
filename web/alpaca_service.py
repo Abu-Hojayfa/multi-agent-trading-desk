@@ -2,9 +2,11 @@
 Alpaca Paper Trading snapshot service for the web dashboard.
 
 Read-only. Pulls everything a trader needs from the paper account —
-account equity/cash/buying power, open positions, recent orders and
-fills, the 1-month daily equity history, and the market clock — and
-returns it as plain JSON-able dicts for /api/alpaca.
+account equity/cash/buying power, open positions (with the risk each
+one carries at its bracket stop), recent orders with their bracket
+legs unpacked (stop-loss / take-profit prices and the dollar risk of
+every order), the 1-month daily equity history, and the market clock —
+and returns it as plain JSON-able dicts for /api/alpaca.
 
 Design rules:
 - Credentials come only from the typed config (ALPACA_API_KEY /
@@ -15,8 +17,13 @@ Design rules:
   so the dashboard can show an honest "not connected" state.
 - Broker errors are classified (auth_failed / unreachable / error)
   without echoing raw exception text that might contain request data.
-- Results are cached for CACHE_TTL_SECONDS because the dashboard
-  auto-refreshes; Alpaca rate limits are not generous.
+- Fills are derived from filled orders: alpaca-py's TradingClient
+  exposes no account-activities call.
+- Caching is split for near-real-time display on a small hosting plan:
+  the core snapshot (account/positions/orders/clock) is cached for
+  CORE_TTL_SECONDS, the heavier portfolio-history call for
+  HISTORY_TTL_SECONDS. Nothing polls Alpaca server-side; refreshes are
+  driven by open dashboard pages only.
 """
 
 from __future__ import annotations
@@ -27,9 +34,11 @@ from typing import Any, Callable, Dict, List, Optional
 
 from config.settings import get_config
 
-CACHE_TTL_SECONDS = 20.0
+CORE_TTL_SECONDS = 8.0
+HISTORY_TTL_SECONDS = 60.0
 
-_cache: Dict[str, Any] = {"at": 0.0, "data": None}
+_core_cache: Dict[str, Any] = {"at": 0.0, "data": None}
+_hist_cache: Dict[str, Any] = {"at": 0.0, "data": None}
 
 
 def _f(v: Any) -> Optional[float]:
@@ -70,6 +79,20 @@ def _build_client():
     )
 
 
+def _resolve_client(client: Any, client_factory: Optional[Callable[[], Any]]):
+    """Return (client, error_reason). Exactly one of the two is set."""
+    if client is not None:
+        return client, None
+    factory = client_factory or _build_client
+    try:
+        built = factory()
+    except Exception as exc:
+        return None, _classify_error(exc)
+    if built is None:
+        return None, "not_configured"
+    return built, None
+
+
 def _classify_error(exc: Exception) -> str:
     msg = str(exc).lower()
     if any(s in msg for s in ("401", "403", "unauthorized", "forbidden", "invalid api key", "authentication")):
@@ -79,38 +102,57 @@ def _classify_error(exc: Exception) -> str:
     return "error"
 
 
-def fetch_snapshot(client: Any = None, client_factory: Optional[Callable[[], Any]] = None) -> Dict[str, Any]:
-    """
-    Fetch a full paper-account snapshot.
+def _parse_leg(leg: Any) -> Dict[str, Any]:
+    return {
+        "symbol": getattr(leg, "symbol", None),
+        "side": _enum_str(getattr(leg, "side", None)),
+        "type": _enum_str(getattr(leg, "type", None)),
+        "qty": _f(getattr(leg, "qty", None)),
+        "filled_qty": _f(getattr(leg, "filled_qty", None)),
+        "filled_avg_price": _f(getattr(leg, "filled_avg_price", None)),
+        "limit_price": _f(getattr(leg, "limit_price", None)),
+        "stop_price": _f(getattr(leg, "stop_price", None)),
+        "status": _enum_str(getattr(leg, "status", None)),
+    }
 
-    `client` / `client_factory` exist for tests; production passes neither
-    and the client is built from config.
-    """
+
+def _bracket_prices(legs: List[Dict[str, Any]]):
+    """(stop_loss_price, take_profit_price) from an order's legs."""
+    stop = next((l["stop_price"] for l in legs if l.get("stop_price") is not None), None)
+    tp = next(
+        (l["limit_price"] for l in legs if l.get("stop_price") is None and l.get("limit_price") is not None),
+        None,
+    )
+    return stop, tp
+
+
+def _order_risk(order: Dict[str, Any], stop: Optional[float], equity: Optional[float]):
+    """Dollar risk of an order if its bracket stop is hit."""
+    if stop is None:
+        return None, None
+    entry = order.get("filled_avg_price") or order.get("limit_price")
+    qty = order.get("filled_qty") or order.get("qty")
+    if entry is None or not qty:
+        return None, None
+    risk = abs(entry - stop) * qty
+    pct = (risk / equity * 100.0) if equity else None
+    return risk, pct
+
+
+def _fetch_core(client: Any) -> Dict[str, Any]:
+    """Account + positions + orders + fills + clock (the fast-moving parts)."""
     cfg = get_config()
-    paper = bool(cfg.alpaca.paper)
     base: Dict[str, Any] = {
         "available": False,
         "reason": None,
-        "paper": paper,
+        "paper": bool(cfg.alpaca.paper),
         "fetched_at": datetime.now(timezone.utc).isoformat(),
         "account": None,
         "positions": [],
         "orders": [],
         "activities": [],
-        "history": None,
         "clock": None,
     }
-
-    if client is None:
-        factory = client_factory or _build_client
-        try:
-            client = factory()
-        except Exception as exc:  # client construction itself failed
-            base["reason"] = _classify_error(exc)
-            return base
-    if client is None:
-        base["reason"] = "not_configured"
-        return base
 
     try:
         acct = client.get_account()
@@ -154,85 +196,125 @@ def fetch_snapshot(client: Any = None, client_factory: Optional[Callable[[], Any
         "accrued_fees": _f(getattr(acct, "accrued_fees", None)),
         "pending_transfer_out": _f(getattr(acct, "pending_transfer_out", None)),
         "pending_transfer_in": _f(getattr(acct, "pending_transfer_in", None)),
+        "open_risk_dollars": None,
+        "open_risk_pct": None,
     }
 
-    # --- positions (optional section: a failure here must not blank the page) ---
-    try:
-        positions = []
-        for p in client.get_all_positions():
-            positions.append(
-                {
-                    "symbol": p.symbol,
-                    "asset_class": getattr(p, "asset_class", None),
-                    "exchange": getattr(p, "exchange", None),
-                    "side": _enum_str(getattr(p, "side", None)),
-                    "qty": _f(p.qty),
-                    "qty_available": _f(getattr(p, "qty_available", None)),
-                    "avg_entry_price": _f(p.avg_entry_price),
-                    "current_price": _f(getattr(p, "current_price", None)),
-                    "lastday_price": _f(getattr(p, "lastday_price", None)),
-                    "change_today_pct": (_f(getattr(p, "change_today", None)) or 0.0) * 100.0
-                    if getattr(p, "change_today", None) is not None
-                    else None,
-                    "market_value": _f(p.market_value),
-                    "cost_basis": _f(p.cost_basis),
-                    "unrealized_pl": _f(p.unrealized_pl),
-                    "unrealized_pl_pct": (_f(getattr(p, "unrealized_plpc", None)) or 0.0) * 100.0
-                    if getattr(p, "unrealized_plpc", None) is not None
-                    else None,
-                    "unrealized_intraday_pl": _f(getattr(p, "unrealized_intraday_pl", None)),
-                    "unrealized_intraday_pl_pct": (_f(getattr(p, "unrealized_intraday_plpc", None)) or 0.0) * 100.0
-                    if getattr(p, "unrealized_intraday_plpc", None) is not None
-                    else None,
-                }
-            )
-        base["positions"] = positions
-    except Exception:
-        base["positions"] = []
-
-    # --- orders ---
+    # --- orders first: position risk is matched from filled bracket parents ---
+    orders: List[Dict[str, Any]] = []
     try:
         from alpaca.trading.enums import QueryOrderStatus
         from alpaca.trading.requests import GetOrdersRequest
 
-        orders = []
         for o in client.get_orders(GetOrdersRequest(status=QueryOrderStatus.ALL, limit=50, nested=True)):
-            orders.append(
-                {
-                    "id": str(getattr(o, "id", "")),
-                    "symbol": o.symbol,
-                    "asset_class": getattr(o, "asset_class", None),
-                    "side": _enum_str(getattr(o, "side", None)),
-                    "type": _enum_str(getattr(o, "type", None)),
-                    "order_class": _enum_str(getattr(o, "order_class", None)),
-                    "time_in_force": _enum_str(getattr(o, "time_in_force", None)),
-                    "qty": _f(getattr(o, "qty", None)),
-                    "filled_qty": _f(getattr(o, "filled_qty", None)),
-                    "filled_avg_price": _f(getattr(o, "filled_avg_price", None)),
-                    "limit_price": _f(getattr(o, "limit_price", None)),
-                    "stop_price": _f(getattr(o, "stop_price", None)),
-                    "trail_price": _f(getattr(o, "trail_price", None)),
-                    "trail_percent": _f(getattr(o, "trail_percent", None)),
-                    "status": _enum_str(getattr(o, "status", None)),
-                    "extended_hours": bool(getattr(o, "extended_hours", False)),
-                    "submitted_at": _iso(getattr(o, "submitted_at", None)),
-                    "filled_at": _iso(getattr(o, "filled_at", None)),
-                    "canceled_at": _iso(getattr(o, "canceled_at", None)),
-                    "expired_at": _iso(getattr(o, "expired_at", None)),
-                    "legs": len(getattr(o, "legs", None) or []),
-                }
-            )
-        base["orders"] = orders
+            legs = [_parse_leg(l) for l in (getattr(o, "legs", None) or [])]
+            stop_price, tp_price = _bracket_prices(legs)
+            order = {
+                "id": str(getattr(o, "id", "")),
+                "symbol": o.symbol,
+                "asset_class": getattr(o, "asset_class", None),
+                "side": _enum_str(getattr(o, "side", None)),
+                "type": _enum_str(getattr(o, "type", None)),
+                "order_class": _enum_str(getattr(o, "order_class", None)),
+                "time_in_force": _enum_str(getattr(o, "time_in_force", None)),
+                "qty": _f(getattr(o, "qty", None)),
+                "filled_qty": _f(getattr(o, "filled_qty", None)),
+                "filled_avg_price": _f(getattr(o, "filled_avg_price", None)),
+                "limit_price": _f(getattr(o, "limit_price", None)),
+                "stop_price": _f(getattr(o, "stop_price", None)),
+                "trail_price": _f(getattr(o, "trail_price", None)),
+                "trail_percent": _f(getattr(o, "trail_percent", None)),
+                "status": _enum_str(getattr(o, "status", None)),
+                "extended_hours": bool(getattr(o, "extended_hours", False)),
+                "submitted_at": _iso(getattr(o, "submitted_at", None)),
+                "filled_at": _iso(getattr(o, "filled_at", None)),
+                "canceled_at": _iso(getattr(o, "canceled_at", None)),
+                "expired_at": _iso(getattr(o, "expired_at", None)),
+                "legs": legs,
+                "stop_loss_price": stop_price,
+                "take_profit_price": tp_price,
+                "risk_dollars": None,
+                "risk_pct": None,
+            }
+            order["risk_dollars"], order["risk_pct"] = _order_risk(order, stop_price, equity)
+            orders.append(order)
     except Exception:
-        base["orders"] = []
+        orders = []
+    base["orders"] = orders
+
+    # --- positions, with open risk matched from their bracket parents ---
+    try:
+        positions = []
+        for p in client.get_all_positions():
+            pos = {
+                "symbol": p.symbol,
+                "asset_class": getattr(p, "asset_class", None),
+                "exchange": getattr(p, "exchange", None),
+                "side": _enum_str(getattr(p, "side", None)),
+                "qty": _f(p.qty),
+                "qty_available": _f(getattr(p, "qty_available", None)),
+                "avg_entry_price": _f(p.avg_entry_price),
+                "current_price": _f(getattr(p, "current_price", None)),
+                "lastday_price": _f(getattr(p, "lastday_price", None)),
+                "change_today_pct": (_f(getattr(p, "change_today", None)) or 0.0) * 100.0
+                if getattr(p, "change_today", None) is not None
+                else None,
+                "market_value": _f(p.market_value),
+                "cost_basis": _f(p.cost_basis),
+                "unrealized_pl": _f(p.unrealized_pl),
+                "unrealized_pl_pct": (_f(getattr(p, "unrealized_plpc", None)) or 0.0) * 100.0
+                if getattr(p, "unrealized_plpc", None) is not None
+                else None,
+                "unrealized_intraday_pl": _f(getattr(p, "unrealized_intraday_pl", None)),
+                "unrealized_intraday_pl_pct": (_f(getattr(p, "unrealized_intraday_plpc", None)) or 0.0) * 100.0
+                if getattr(p, "unrealized_intraday_plpc", None) is not None
+                else None,
+                "stop_price": None,
+                "risk_dollars": None,
+                "risk_pct": None,
+                "risk_coverage": None,
+            }
+            parents = [
+                o
+                for o in orders
+                if o["symbol"] == pos["symbol"]
+                and o["stop_loss_price"] is not None
+                and (o["filled_qty"] or 0) > 0
+            ]
+            if parents and pos["qty"]:
+                remaining = abs(pos["qty"])
+                risk = 0.0
+                stop_weighted = 0.0
+                covered = 0.0
+                for o in parents:
+                    q = min(o["filled_qty"], remaining)
+                    if q <= 0:
+                        break
+                    entry = o["filled_avg_price"] or o["limit_price"] or pos["avg_entry_price"]
+                    risk += abs(entry - o["stop_loss_price"]) * q
+                    stop_weighted += o["stop_loss_price"] * q
+                    covered += q
+                    remaining -= q
+                if covered > 0:
+                    pos["stop_price"] = stop_weighted / covered
+                    pos["risk_dollars"] = risk
+                    pos["risk_pct"] = (risk / equity * 100.0) if equity else None
+                    pos["risk_coverage"] = covered / abs(pos["qty"])
+            positions.append(pos)
+        base["positions"] = positions
+    except Exception:
+        base["positions"] = []
+
+    risks = [p["risk_dollars"] for p in base["positions"] if p.get("risk_dollars") is not None]
+    if risks:
+        total = sum(risks)
+        base["account"]["open_risk_dollars"] = total
+        base["account"]["open_risk_pct"] = (total / equity * 100.0) if equity else None
 
     # --- recent fills, derived from filled orders ---
-    # NOTE: alpaca-py's TradingClient exposes no account-activities call,
-    # so fills are derived from the orders fetched above (filled /
-    # partially filled, newest first) rather than a second API surface.
     filled = [
         o
-        for o in base["orders"]
+        for o in orders
         if o["status"] in ("FILLED", "PARTIALLY_FILLED") and (o["filled_qty"] or 0) > 0
     ]
     filled.sort(key=lambda o: o["filled_at"] or o["submitted_at"] or "", reverse=True)
@@ -248,34 +330,6 @@ def fetch_snapshot(client: Any = None, client_factory: Optional[Callable[[], Any
         }
         for o in filled[:25]
     ]
-
-    # --- portfolio history: 1 month, daily ---
-    try:
-        from alpaca.trading.requests import GetPortfolioHistoryRequest
-
-        hist = client.get_portfolio_history(
-            GetPortfolioHistoryRequest(period="1M", timeframe="1D", extended_hours=False)
-        )
-        timestamps: List[Any] = list(getattr(hist, "timestamp", None) or [])
-        equities: List[Any] = list(getattr(hist, "equity", None) or [])
-        points = []
-        for ts, eq in zip(timestamps, equities):
-            if eq is None:
-                continue
-            t = datetime.fromtimestamp(int(ts), tz=timezone.utc) if isinstance(ts, (int, float)) else ts
-            points.append({"t": _iso(t), "equity": _f(eq)})
-        pls = list(getattr(hist, "profit_loss", None) or [])
-        plps = list(getattr(hist, "profit_loss_pct", None) or [])
-        base["history"] = {
-            "period": "1M",
-            "timeframe": "1D",
-            "base_value": _f(getattr(hist, "base_value", None)),
-            "profit_loss": _f(pls[-1]) if pls else None,
-            "profit_loss_pct": (_f(plps[-1]) or 0.0) * 100.0 if plps and _f(plps[-1]) is not None else None,
-            "points": points,
-        }
-    except Exception:
-        base["history"] = None
 
     # --- market clock ---
     try:
@@ -293,12 +347,80 @@ def fetch_snapshot(client: Any = None, client_factory: Optional[Callable[[], Any
     return base
 
 
+def _fetch_history(client: Any) -> Optional[Dict[str, Any]]:
+    """1-month daily portfolio history (heavier call, cached longer)."""
+    try:
+        from alpaca.trading.requests import GetPortfolioHistoryRequest
+
+        hist = client.get_portfolio_history(
+            GetPortfolioHistoryRequest(period="1M", timeframe="1D", extended_hours=False)
+        )
+        timestamps: List[Any] = list(getattr(hist, "timestamp", None) or [])
+        equities: List[Any] = list(getattr(hist, "equity", None) or [])
+        points = []
+        for ts, eq in zip(timestamps, equities):
+            if eq is None:
+                continue
+            t = datetime.fromtimestamp(int(ts), tz=timezone.utc) if isinstance(ts, (int, float)) else ts
+            points.append({"t": _iso(t), "equity": _f(eq)})
+        pls = list(getattr(hist, "profit_loss", None) or [])
+        plps = list(getattr(hist, "profit_loss_pct", None) or [])
+        return {
+            "period": "1M",
+            "timeframe": "1D",
+            "base_value": _f(getattr(hist, "base_value", None)),
+            "profit_loss": _f(pls[-1]) if pls else None,
+            "profit_loss_pct": (_f(plps[-1]) or 0.0) * 100.0 if plps and _f(plps[-1]) is not None else None,
+            "points": points,
+        }
+    except Exception:
+        return None
+
+
+def fetch_snapshot(
+    client: Any = None,
+    client_factory: Optional[Callable[[], Any]] = None,
+    include_history: bool = True,
+) -> Dict[str, Any]:
+    """Full snapshot in one pass (used by tests and as a simple API)."""
+    resolved, reason = _resolve_client(client, client_factory)
+    cfg = get_config()
+    if resolved is None:
+        return {
+            "available": False,
+            "reason": reason,
+            "paper": bool(cfg.alpaca.paper),
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "account": None,
+            "positions": [],
+            "orders": [],
+            "activities": [],
+            "history": None,
+            "clock": None,
+        }
+    core = _fetch_core(resolved)
+    core["history"] = _fetch_history(resolved) if (include_history and core["available"]) else None
+    return core
+
+
 def get_snapshot(force: bool = False) -> Dict[str, Any]:
-    """Cached snapshot used by the web route."""
+    """Cached snapshot used by the web route (split TTLs, see module docstring)."""
     now = time.monotonic()
-    if not force and _cache["data"] is not None and (now - _cache["at"]) < CACHE_TTL_SECONDS:
-        return _cache["data"]
-    data = fetch_snapshot()
-    _cache["data"] = data
-    _cache["at"] = now
-    return data
+    core = _core_cache["data"]
+    if force or core is None or (now - _core_cache["at"]) >= CORE_TTL_SECONDS:
+        # Core refresh deliberately skips the history call; the history
+        # cache below has its own, longer TTL.
+        core = fetch_snapshot(include_history=False)
+        core.pop("history", None)
+        _core_cache["data"] = core
+        _core_cache["at"] = now
+    hist = _hist_cache["data"]
+    if core.get("available") and (hist is None or (now - _hist_cache["at"]) >= HISTORY_TTL_SECONDS):
+        client, _reason = _resolve_client(None, None)
+        if client is not None:
+            fresh = _fetch_history(client)
+            if fresh is not None:
+                hist = fresh
+                _hist_cache["data"] = hist
+                _hist_cache["at"] = now
+    return {**core, "history": hist}

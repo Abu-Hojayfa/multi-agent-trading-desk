@@ -95,7 +95,16 @@ class _FakeClient:
                 filled_at=datetime(2026, 11, 28, 14, 30, tzinfo=timezone.utc),
                 canceled_at=None,
                 expired_at=None,
-                legs=[object(), object()],
+                legs=[
+                    SimpleNamespace(
+                        symbol="SPY", side="sell", type="limit", qty="100", filled_qty="0",
+                        filled_avg_price=None, limit_price="510.00", stop_price=None, status="held",
+                    ),
+                    SimpleNamespace(
+                        symbol="SPY", side="sell", type="stop", qty="100", filled_qty="0",
+                        filled_avg_price=None, limit_price=None, stop_price="495.00", status="held",
+                    ),
+                ],
             )
         ]
 
@@ -149,7 +158,20 @@ def test_snapshot_serializes_full_account():
 
     order = snap["orders"][0]
     assert order["status"] == "FILLED"
-    assert order["legs"] == 2
+    assert len(order["legs"]) == 2
+    # Bracket legs unpacked: TP leg limit 510, stop leg 495.
+    assert order["take_profit_price"] == 510.0
+    assert order["stop_loss_price"] == 495.0
+    # Risk: 100 shares x |500 - 495| = $500, ~0.49% of equity.
+    assert order["risk_dollars"] == 500.0
+    assert round(order["risk_pct"], 2) == 0.49
+
+    # Position risk matched from its filled bracket parent.
+    assert pos["stop_price"] == 495.0
+    assert pos["risk_dollars"] == 500.0
+    assert pos["risk_coverage"] == 1.0
+    assert acct["open_risk_dollars"] == 500.0
+    assert round(acct["open_risk_pct"], 2) == 0.49
 
     assert snap["activities"][0]["price"] == 500.0
     assert snap["history"]["profit_loss"] == 1250.5

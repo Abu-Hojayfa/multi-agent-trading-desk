@@ -822,8 +822,9 @@
                 <th class="num">Qty</th><th class="num">Avg Entry</th><th class="num">Price</th>
                 <th class="num">Mkt Value</th><th class="num">Cost Basis</th>
                 <th class="num">Unreal. $</th><th class="num">Unreal. %</th><th class="num">Today %</th>
+                <th class="num">Stop</th><th class="num">Risk $ / %</th>
               </tr></thead>
-              <tbody id="alpaca-positions"><tr><td colspan="10" class="empty">—</td></tr></tbody>
+              <tbody id="alpaca-positions"><tr><td colspan="12" class="empty">—</td></tr></tbody>
             </table>
           </div>
         </section>
@@ -866,10 +867,11 @@
           <thead><tr>
             <th>Submitted (UTC)</th><th>Symbol</th><th>Side</th><th>Type</th>
             <th class="num">Qty</th><th class="num">Filled</th>
-            <th class="num">Limit</th><th class="num">Stop</th><th class="num">Avg Fill</th>
+            <th class="num">Limit</th><th class="num">Avg Fill</th>
+            <th class="num">Bracket SL / TP</th><th class="num">Risk $ / %</th>
             <th>Status</th><th>TIF</th>
           </tr></thead>
-          <tbody id="alpaca-orders"><tr><td colspan="11" class="empty">—</td></tr></tbody>
+          <tbody id="alpaca-orders"><tr><td colspan="12" class="empty">—</td></tr></tbody>
         </table>
       </div>
     </section>
@@ -1041,6 +1043,7 @@
         $("view-" + name).classList.toggle("hidden", name !== tab);
         $("tab-" + name).classList.toggle("active", name === tab);
       }
+      setAlpacaLive(tab === "alpaca");
       if (window.location.pathname !== views[tab]) window.history.replaceState({}, "", views[tab]);
     }
     document.addEventListener("keydown", (e) => {
@@ -1613,6 +1616,19 @@
     }
 
     /* ================= alpaca paper ================= */
+    /* Near-real-time while F3 is on screen: poll just the Alpaca
+       snapshot every 10s (server caches the core for 8s, history 60s).
+       Browser-driven only — nothing polls while the page is closed or
+       another tab is active, so it costs ~nothing on a small plan. */
+    let _alpacaTimer = null;
+    let _alpacaLive = false;
+    function setAlpacaLive(on) {
+      _alpacaLive = on;
+      if (_alpacaTimer) { clearInterval(_alpacaTimer); _alpacaTimer = null; }
+      if (on) {
+        _alpacaTimer = setInterval(() => { if (!document.hidden) loadAlpaca(); }, 10000);
+      }
+    }
     function fmtMoney(v, dec = 2) {
       if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
       const n = Number(v);
@@ -1680,11 +1696,11 @@
         statsEl.innerHTML = "";
         bodyEl.innerHTML = `<div class="panel-body dim" style="line-height:1.7;max-width:900px;">${ALPACA_REASONS[data.reason] || ALPACA_REASONS.error}</div>`;
         $("alpaca-equity").innerHTML = `<div class="empty">—</div>`;
-        $("alpaca-positions").innerHTML = `<tr><td colspan="10" class="empty">—</td></tr>`;
+        $("alpaca-positions").innerHTML = `<tr><td colspan="12" class="empty">—</td></tr>`;
         $("alpaca-account").innerHTML = `<div class="empty">—</div>`;
         $("alpaca-clock").innerHTML = `<div class="empty">—</div>`;
         $("alpaca-fills").innerHTML = `<div class="empty">—</div>`;
-        $("alpaca-orders").innerHTML = `<tr><td colspan="11" class="empty">—</td></tr>`;
+        $("alpaca-orders").innerHTML = `<tr><td colspan="12" class="empty">—</td></tr>`;
         return;
       }
 
@@ -1695,7 +1711,7 @@
       const unrealTotal = positions.reduce((s, p) => s + (Number(p.unrealized_pl) || 0), 0);
 
       $("st-alpaca").textContent = a.equity != null ? "EQ " + fmtMoney(a.equity, 0) : "CONNECTED";
-      $("alpaca-meta").textContent = `${data.paper === false ? "LIVE" : "PAPER"} · ACCT ${a.account_number_masked || "••••"} · AS OF ${fmtTs(data.fetched_at)} UTC`;
+      $("alpaca-meta").textContent = `${data.paper === false ? "LIVE" : "PAPER"} · ACCT ${a.account_number_masked || "••••"} · AS OF ${fmtTs(data.fetched_at)} UTC${_alpacaLive ? " · ● LIVE 10s" : ""}`;
 
       const box = (label, val, cls = "") => `<div class="stat-box"><div class="sb-label">${label}</div><div class="sb-val ${cls}">${val}</div></div>`;
       statsEl.innerHTML =
@@ -1704,7 +1720,8 @@
         box("Cash", fmtMoney(a.cash)) +
         box("Buying power", fmtMoney(a.buying_power)) +
         box("Portfolio value", fmtMoney(a.portfolio_value)) +
-        box("Positions", `${positions.length} <span class="${unrealTotal >= 0 ? "up" : "down"}" style="font-size:12px;">${positions.length ? fmtMoney(unrealTotal) : ""}</span>`);
+        box("Positions", `${positions.length} <span class="${unrealTotal >= 0 ? "up" : "down"}" style="font-size:12px;">${positions.length ? fmtMoney(unrealTotal) : ""}</span>`) +
+        box("Open risk at stops", a.open_risk_dollars == null ? "—" : `${fmtMoney(a.open_risk_dollars, 0)} <span style="font-size:12px;">(${fmtNum(a.open_risk_pct, 2)}%)</span>`, a.open_risk_dollars == null ? "" : "down");
 
       bodyEl.innerHTML = "";
 
@@ -1713,7 +1730,7 @@
       $("alpaca-equity").innerHTML = buildAcctEquitySvg(data.history);
 
       /* positions */
-      $("alpaca-pos-meta").textContent = `${positions.length} OPEN · UNREALIZED ${fmtMoney(unrealTotal)}`;
+      $("alpaca-pos-meta").textContent = `${positions.length} OPEN · UNREALIZED ${fmtMoney(unrealTotal)}${a.open_risk_dollars != null ? ` · RISK AT STOPS ${fmtMoney(a.open_risk_dollars, 0)} (${fmtNum(a.open_risk_pct, 2)}% EQ)` : ""}`;
       $("alpaca-positions").innerHTML = positions.length ? positions.map((p) => `
         <tr>
           <td class="tkr">${esc(p.symbol)}<div class="faint mono" style="font-size:9.5px;font-weight:400;">${esc(p.asset_class || "")} · ${esc(p.exchange || "")}</div></td>
@@ -1726,8 +1743,10 @@
           <td class="num ${Number(p.unrealized_pl) >= 0 ? "up" : "down"}">${fmtMoney(p.unrealized_pl)}</td>
           <td class="num ${Number(p.unrealized_pl_pct) >= 0 ? "up" : "down"}">${fmtSignedPct(p.unrealized_pl_pct)}</td>
           <td class="num ${Number(p.change_today_pct) >= 0 ? "up" : "down"}">${fmtSignedPct(p.change_today_pct)}</td>
+          <td class="num">${p.stop_price == null ? "—" : fmtPrice(p.stop_price, p.symbol)}</td>
+          <td class="num ${p.risk_dollars == null ? "" : "down"}">${p.risk_dollars == null ? "—" : fmtMoney(p.risk_dollars, 0) + ` <span style="font-size:10.5px;">${fmtNum(p.risk_pct, 2)}%</span>`}</td>
         </tr>`).join("")
-        : `<tr><td colspan="10" class="empty">NO OPEN POSITIONS — DESK STAGES BRACKETS FOR 09:25 ET; FILLS WILL APPEAR HERE</td></tr>`;
+        : `<tr><td colspan="12" class="empty">NO OPEN POSITIONS — DESK STAGES BRACKETS FOR 09:25 ET; FILLS WILL APPEAR HERE</td></tr>`;
 
       /* account detail */
       const flag = (label, on, badWhenTrue = true) => `<div class="kv"><span class="kv-k">${label}</span><span class="kv-v ${on ? (badWhenTrue ? "down" : "up") : ""}">${on ? "YES" : "NO"}</span></div>`;
@@ -1774,14 +1793,15 @@
       $("alpaca-orders").innerHTML = orders.length ? orders.map((o) => `
         <tr>
           <td class="num" style="font-size:11.5px;">${fmtTs(o.submitted_at)}</td>
-          <td class="tkr">${esc(o.symbol)}${o.legs ? `<div class="faint mono" style="font-size:9.5px;font-weight:400;">BRACKET · ${o.legs} LEGS</div>` : ""}</td>
+          <td class="tkr">${esc(o.symbol)}${o.legs && o.legs.length ? `<div class="faint mono" style="font-size:9.5px;font-weight:400;">BRACKET · ${o.legs.length} LEGS</div>` : ""}</td>
           <td>${String(o.side).toUpperCase() === "SELL" ? '<span class="tag tag-sell">SELL</span>' : '<span class="tag tag-buy">BUY</span>'}</td>
           <td class="mono" style="font-size:11.5px;">${esc(String(o.type || "").toUpperCase())}</td>
           <td class="num">${fmtNum(o.qty, 4)}</td>
           <td class="num">${fmtNum(o.filled_qty, 4)}</td>
           <td class="num">${fmtPrice(o.limit_price, o.symbol)}</td>
-          <td class="num">${fmtPrice(o.stop_price, o.symbol)}</td>
           <td class="num">${fmtPrice(o.filled_avg_price, o.symbol)}</td>
+          <td class="num" style="font-size:11.5px;">${o.stop_loss_price == null && o.take_profit_price == null ? "—" : `<span class="down">SL ${fmtPrice(o.stop_loss_price, o.symbol)}</span> · <span class="up">TP ${fmtPrice(o.take_profit_price, o.symbol)}</span>`}</td>
+          <td class="num ${o.risk_dollars == null ? "" : "down"}">${o.risk_dollars == null ? "—" : fmtMoney(o.risk_dollars, 0) + ` <span style="font-size:10.5px;">${fmtNum(o.risk_pct, 2)}%</span>`}</td>
           <td>${orderStatusTag(o.status)}</td>
           <td class="mono" style="font-size:11.5px;">${esc(String(o.time_in_force || "").toUpperCase())}</td>
         </tr>`).join("")
