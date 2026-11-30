@@ -391,9 +391,23 @@ def run_overnight_pipeline(
                 flush=True,
             )
 
+    # 4b. Expiry sweep: cancel the desk's own unfilled entries from
+    # previous days (GTC entries no longer self-expire). Only matd--
+    # tagged, never-filled bracket parents are eligible — manual orders
+    # and filled positions are untouchable by construction.
+    sweep_notes: List[str] = []
+    try:
+        for c in risk_manager.cancel_stale_entries():
+            sweep_notes.append(
+                f"Expired stale entry: {c['symbol']} bracket staged "
+                f"{str(c['submitted_at'])[:10]} never filled — {c['result']}."
+            )
+    except Exception as exc:
+        print(f"[Expiry Sweep] skipped: {exc}", flush=True)
+
     # 5. 07:30 UTC Morning Brief Delivery
     print("\n[07:30 Morning Brief]", flush=True)
-    brief_text = risk_manager.generate_morning_brief(macro_brief, sized_trades)
+    brief_text = risk_manager.generate_morning_brief(macro_brief, sized_trades, notes=sweep_notes)
     print(brief_text, flush=True)
 
     # 6. 09:25 EST/EDT Order Staging (always update staged_bracket_orders.json, even when [])

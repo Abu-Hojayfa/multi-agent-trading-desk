@@ -757,12 +757,81 @@ class RiskAndOrderManager:
         print(f"[09:25 Order Staging] Saved {len(results)} orders to {dest.name}")
         return results
 
+    def cancel_stale_entries(
+        self,
+        now_utc: Optional[datetime] = None,
+        dry_run: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Cancel the desk's own unfilled bracket entries from previous days.
+
+        GTC entries no longer self-expire at the close, so without a sweep
+        a stale signal could fill days later. Eligibility is deliberately
+        narrow — an order is cancelled only if ALL hold:
+          * client_order_id carries the desk's deterministic ``matd-``
+            tag (manual orders are untouchable by construction),
+          * it is a bracket parent (never a leg or a standalone exit),
+          * filled_qty is exactly 0 (a filled position is never touched),
+          * it was submitted on a previous UTC day and is still working.
+        Returns one dict per cancelled (or, in dry-run, cancellable) order.
+        """
+        if self.alpaca_client is None:
+            return []
+        from alpaca.trading.enums import QueryOrderStatus
+        from alpaca.trading.requests import GetOrdersRequest
+
+        now = now_utc or datetime.now(timezone.utc)
+        today = now.date()
+        request = GetOrdersRequest(status=QueryOrderStatus.OPEN, limit=500, nested=True)
+        open_orders = self.alpaca_client.get_orders(filter=request)
+
+        def _val(v: Any) -> str:
+            return str(getattr(v, "value", v) or "").lower()
+
+        results: List[Dict[str, Any]] = []
+        for o in open_orders:
+            client_id = str(getattr(o, "client_order_id", "") or "")
+            if not client_id.startswith("matd-"):
+                continue
+            if _val(getattr(o, "order_class", "")) != "bracket":
+                continue
+            filled = self._safe_finite_float(getattr(o, "filled_qty", None))
+            if filled is None or filled > 0:
+                continue
+            if _val(getattr(o, "status", "")) not in (
+                "new", "accepted", "pending_new", "held",
+                "accepted_for_bidding", "calculated",
+            ):
+                continue
+            submitted = getattr(o, "submitted_at", None)
+            if not isinstance(submitted, datetime) or submitted.date() >= today:
+                continue
+            record = {
+                "order_id": str(getattr(o, "id", "")),
+                "client_order_id": client_id,
+                "symbol": str(getattr(o, "symbol", "") or ""),
+                "submitted_at": submitted.isoformat(),
+                "result": "WOULD_CANCEL" if dry_run else "CANCELLED",
+            }
+            if not dry_run:
+                try:
+                    self.alpaca_client.cancel_order_by_id(str(getattr(o, "id", "")))
+                except Exception as exc:
+                    record["result"] = f"CANCEL_FAILED: {exc}"
+            print(
+                f"[Expiry Sweep] {record['result']}: {record['symbol']} "
+                f"staged {record['submitted_at'][:10]} ({client_id})",
+                flush=True,
+            )
+            results.append(record)
+        return results
+
     def generate_morning_brief(
         self,
         macro: MacroBrief,
         trades: List[SizedTradeOrder],
         output_file: Optional[Path] = None,
         output_path: Optional[Path] = None,
+        notes: Optional[List[str]] = None,
     ) -> str:
         """Format the authoritative 07:30 Morning Brief."""
         now_utc = datetime.now(timezone.utc)
@@ -794,6 +863,11 @@ class RiskAndOrderManager:
                         "notional leverage cap bound, not the 1% risk target."
                     )
                 lines.append(f"    ⚠️ WHY THIS COULD FAIL: {t.why_this_could_fail}")
+
+        if notes:
+            lines.append("\n🧹 DESK OPS:")
+            for n in notes:
+                lines.append(f"  - {n}")
 
         lines.append("\n" + "=" * 70)
         lines.append("Orders staged for execution at 09:25. Paper monitoring engaged.")

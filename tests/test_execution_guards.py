@@ -157,6 +157,82 @@ def test_brief_flags_leverage_capped_trades(tmp_path):
     assert "LEVERAGE-CAPPED" not in brief2
 
 
+class _SweepClient:
+    def __init__(self, orders):
+        self._orders = orders
+        self.cancelled = []
+
+    def get_orders(self, filter=None):
+        return list(self._orders)
+
+    def cancel_order_by_id(self, order_id):
+        self.cancelled.append(order_id)
+
+
+def _open_order(oid, cid, order_class="bracket", filled="0", status="new",
+                submitted=datetime(2026, 11, 28, 14, 25, tzinfo=timezone.utc), symbol="GLD"):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        id=oid, client_order_id=cid, order_class=order_class, filled_qty=filled,
+        status=status, submitted_at=submitted, symbol=symbol,
+    )
+
+
+def _sweep_orders():
+    return [
+        _open_order("o1", "matd-GLD-BUY-205-333.49-328.62-343.23-20261128"),  # stale desk entry -> cancel
+        _open_order("o2", "matd-GLD-BUY-205-333.49-328.62-343.23-20261201",
+                    submitted=datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc)),  # same-day -> keep
+        _open_order("o3", "a1b2-manual-order"),  # manual -> keep
+        _open_order("o4", "matd-GLD-BUY-205-333.49-328.62-343.23-20261128", filled="205"),  # filled -> keep
+        _open_order("o5", "matd-GLD-SELL-410", order_class="simple"),  # not a bracket -> keep
+    ]
+
+
+def test_expiry_sweep_cancels_only_stale_desk_entries():
+    mgr = _manager()
+    client = _SweepClient(_sweep_orders())
+    mgr.alpaca_client = client
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    results = mgr.cancel_stale_entries(now_utc=now)
+    assert client.cancelled == ["o1"]
+    assert len(results) == 1 and results[0]["result"] == "CANCELLED"
+    assert results[0]["symbol"] == "GLD"
+
+
+def test_expiry_sweep_dry_run_cancels_nothing():
+    mgr = _manager()
+    client = _SweepClient(_sweep_orders())
+    mgr.alpaca_client = client
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    results = mgr.cancel_stale_entries(now_utc=now, dry_run=True)
+    assert client.cancelled == []
+    assert len(results) == 1 and results[0]["result"] == "WOULD_CANCEL"
+
+
+def test_expiry_sweep_without_client_is_noop():
+    mgr = _manager()
+    assert mgr.cancel_stale_entries() == []
+
+
+def test_brief_renders_desk_ops_notes(tmp_path):
+    mgr = _sizer()
+    normal = mgr.size_trade(_proposal(1.09378, 1.09086, 1.09963), equity=100_000.0)
+    macro = MacroBrief(
+        timestamp="2026-12-01T00:00:00+00:00",
+        headline_summary=["Test headline"],
+        geopolitical_risk_score=0.5,
+        market_regime="Inflation Shock",
+        flagged_tickers=[],
+    )
+    brief = mgr.generate_morning_brief(
+        macro, [normal], output_file=tmp_path / "b.txt",
+        notes=["Expired stale entry: GLD bracket staged 2026-11-28 never filled — CANCELLED."],
+    )
+    assert "DESK OPS" in brief and "Expired stale entry" in brief
+
+
 def test_bracket_tif_defaults_to_gtc(monkeypatch):
     monkeypatch.delenv("ALPACA_ORDER_TIF", raising=False)
     assert AlpacaConfig().order_tif == "gtc"
