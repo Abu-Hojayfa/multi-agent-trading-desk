@@ -270,6 +270,7 @@ def _fetch_core(client: Any) -> Dict[str, Any]:
                 if getattr(p, "unrealized_intraday_plpc", None) is not None
                 else None,
                 "stop_price": None,
+                "stop_active": None,
                 "risk_dollars": None,
                 "risk_pct": None,
                 "risk_coverage": None,
@@ -281,6 +282,25 @@ def _fetch_core(client: Any) -> Dict[str, Any]:
                 and o["stop_loss_price"] is not None
                 and (o["filled_qty"] or 0) > 0
             ]
+            # A bracket only protects the position while its stop leg is
+            # still working. DAY brackets expire at the first close, so a
+            # held-over position can be left with dead legs — surface that
+            # instead of implying live protection.
+            active_parents = []
+            for o in parents:
+                stop_leg = next((l for l in o["legs"] if l.get("stop_price") is not None), None)
+                o_active = stop_leg is None or stop_leg.get("status") in (
+                    "NEW", "HELD", "ACCEPTED", "PENDING_NEW", "ACCEPTED_FOR_BIDDING", "CALCULATED",
+                )
+                if o_active:
+                    active_parents.append(o)
+            pos["stop_active"] = bool(active_parents) if parents else None
+            if parents and not active_parents:
+                # Show the (dead) bracket stop for reference, weighted by qty.
+                tot_q = sum(o["filled_qty"] or 0 for o in parents)
+                if tot_q:
+                    pos["stop_price"] = sum(o["stop_loss_price"] * (o["filled_qty"] or 0) for o in parents) / tot_q
+            parents = active_parents
             if parents and pos["qty"]:
                 remaining = abs(pos["qty"])
                 risk = 0.0

@@ -1743,7 +1743,7 @@
           <td class="num ${Number(p.unrealized_pl) >= 0 ? "up" : "down"}">${fmtMoney(p.unrealized_pl)}</td>
           <td class="num ${Number(p.unrealized_pl_pct) >= 0 ? "up" : "down"}">${fmtSignedPct(p.unrealized_pl_pct)}</td>
           <td class="num ${Number(p.change_today_pct) >= 0 ? "up" : "down"}">${fmtSignedPct(p.change_today_pct)}</td>
-          <td class="num">${p.stop_price == null ? "—" : fmtPrice(p.stop_price, p.symbol)}</td>
+          <td class="num">${p.stop_price == null ? "—" : fmtPrice(p.stop_price, p.symbol) + (p.stop_active === false ? `<div style="color:var(--down);font-size:9.5px;font-weight:700;letter-spacing:.05em;">STOP NOT LIVE</div>` : "")}</td>
           <td class="num ${p.risk_dollars == null ? "" : "down"}">${p.risk_dollars == null ? "—" : fmtMoney(p.risk_dollars, 0) + ` <span style="font-size:10.5px;">${fmtNum(p.risk_pct, 2)}%</span>`}</td>
         </tr>`).join("")
         : `<tr><td colspan="12" class="empty">NO OPEN POSITIONS — DESK STAGES BRACKETS FOR 09:25 ET; FILLS WILL APPEAR HERE</td></tr>`;
