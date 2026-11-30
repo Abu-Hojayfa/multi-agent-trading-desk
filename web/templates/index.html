@@ -4,6 +4,21 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MATD — Overnight Trading Desk</title>
+  <link rel="icon" type="image/png" href="/static/logo.png" />
+  <meta name="description" content="Multi-agent trading desk: Kronos consensus forecasts, committee-vetted blueprints, 1% risk discipline and paper execution on Alpaca." />
+  <meta name="theme-color" content="#07090c" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Multi-Agent Trading Desk" />
+  <meta property="og:title" content="Multi-Agent Trading Desk — MATD" />
+  <meta property="og:description" content="Kronos consensus · 1% risk discipline · 1:2 minimum R:R · overnight pipeline with paper execution on Alpaca." />
+  <meta property="og:url" content="https://matd.up.railway.app/" />
+  <meta property="og:image" content="https://matd.up.railway.app/static/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Multi-Agent Trading Desk — MATD" />
+  <meta name="twitter:description" content="Kronos consensus · 1% risk discipline · 1:2 minimum R:R · overnight pipeline with paper execution on Alpaca." />
+  <meta name="twitter:image" content="https://matd.up.railway.app/static/og-image.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -78,6 +93,11 @@
       padding: 0 12px;
       border-right: 1px solid var(--line);
       white-space: nowrap;
+    }
+    .brand-logo {
+      width: 22px;
+      height: 22px;
+      display: block;
     }
     .brand-code {
       font-family: var(--mono);
@@ -552,6 +572,7 @@
 <body>
   <header class="topbar">
     <div class="brand">
+      <img class="brand-logo" src="/static/logo.png" alt="MATD" />
       <span class="brand-code">MATD</span>
       <span class="brand-name">Overnight Desk</span>
       <span id="mode-tag" class="mode-tag">PAPER</span>
@@ -1679,6 +1700,14 @@
       unreachable: `<b>Alpaca could not be reached from the server.</b> The keys are configured, but the request to Alpaca failed or timed out. This is usually transient — use SYNC to retry.`,
       error: `<b>The Alpaca request failed.</b> Keys are configured, but the snapshot could not be built. Use SYNC to retry; if it persists, check the server logs.`,
     };
+    const BASE_TITLE = "MATD — Overnight Trading Desk";
+    function updateTabTitle(account) {
+      if (!account || account.day_pnl == null) { document.title = BASE_TITLE; return; }
+      const pnl = Number(account.day_pnl);
+      const sign = pnl >= 0 ? "+" : "−";
+      const pct = account.day_pnl_pct == null ? "" : ` (${sign}${Math.abs(Number(account.day_pnl_pct)).toFixed(2)}%)`;
+      document.title = `${sign}$${Math.abs(pnl).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${pct} · MATD`;
+    }
     async function loadAlpaca() {
       let data;
       try {
@@ -1701,10 +1730,12 @@
         $("alpaca-clock").innerHTML = `<div class="empty">—</div>`;
         $("alpaca-fills").innerHTML = `<div class="empty">—</div>`;
         $("alpaca-orders").innerHTML = `<tr><td colspan="12" class="empty">—</td></tr>`;
+        updateTabTitle(null);
         return;
       }
 
       const a = data.account || {};
+      updateTabTitle(a);
       const positions = data.positions || [];
       const orders = data.orders || [];
       const fills = data.activities || [];

@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fastapi import FastAPI, Query
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 from config.settings import get_config
 from web.alpaca_service import get_snapshot as get_alpaca_snapshot
@@ -26,6 +27,7 @@ from web.ledger import (
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
+STATIC_DIR = BASE_DIR / "static"
 
 
 @asynccontextmanager
@@ -40,6 +42,17 @@ app = FastAPI(
     version="1.0.0",
     lifespan=_lifespan,
 )
+
+if STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> Response:
+    logo = STATIC_DIR / "logo.png"
+    if logo.is_file():
+        return FileResponse(logo, media_type="image/png")
+    return Response(status_code=404)
 
 
 @app.get("/", response_class=HTMLResponse)
