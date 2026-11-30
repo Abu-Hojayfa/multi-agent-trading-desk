@@ -139,6 +139,51 @@ class _FakeClient:
         )
 
 
+class _DeadBracketClient(_FakeClient):
+    """Bracket legs are dead (DAY expiry); a standalone GTC stop protects instead."""
+
+    def get_orders(self, req):
+        orders = super().get_orders(req)
+        for leg in orders[0].legs:
+            leg.status = "canceled" if leg.type == "stop" else "expired"
+        orders.append(
+            SimpleNamespace(
+                id="stop-1",
+                symbol="SPY",
+                asset_class="us_equity",
+                side="sell",
+                type="stop",
+                order_class="simple",
+                time_in_force="gtc",
+                qty="100",
+                filled_qty="0",
+                filled_avg_price=None,
+                limit_price=None,
+                stop_price="494.00",
+                trail_price=None,
+                trail_percent=None,
+                status="accepted",
+                extended_hours=False,
+                submitted_at=datetime(2026, 11, 30, 23, 14, tzinfo=timezone.utc),
+                filled_at=None,
+                canceled_at=None,
+                expired_at=None,
+                legs=[],
+            )
+        )
+        return orders
+
+
+def test_standalone_stop_protects_when_bracket_dead():
+    snap = alpaca_service.fetch_snapshot(client=_DeadBracketClient())
+    pos = snap["positions"][0]
+    # Risk comes from the standalone stop: 100 x |500 - 494| = $600.
+    assert pos["stop_active"] is True
+    assert pos["stop_price"] == 494.0
+    assert pos["risk_dollars"] == 600.0
+    assert snap["account"]["open_risk_dollars"] == 600.0
+
+
 def test_snapshot_serializes_full_account():
     snap = alpaca_service.fetch_snapshot(client=_FakeClient())
     assert snap["available"] is True

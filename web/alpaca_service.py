@@ -294,7 +294,26 @@ def _fetch_core(client: Any) -> Dict[str, Any]:
                 )
                 if o_active:
                     active_parents.append(o)
-            pos["stop_active"] = bool(active_parents) if parents else None
+            # A standalone protective stop (e.g. placed manually after a
+            # bracket died) protects the position just as well — count it.
+            pos_qty = pos["qty"] or 0
+            standalone = [
+                {
+                    "stop_loss_price": o["stop_price"],
+                    "filled_qty": o["qty"],
+                    "filled_avg_price": None,
+                    "limit_price": None,
+                }
+                for o in orders
+                if o["symbol"] == pos["symbol"]
+                and o["type"] in ("STOP", "STOP_LIMIT")
+                and o["stop_price"] is not None
+                and o["status"] in ("NEW", "ACCEPTED", "PENDING_NEW", "HELD", "ACCEPTED_FOR_BIDDING")
+                and ((pos_qty > 0 and o["side"] == "SELL") or (pos_qty < 0 and o["side"] == "BUY"))
+            ]
+            if standalone:
+                active_parents = active_parents + standalone
+            pos["stop_active"] = bool(active_parents) if (parents or standalone) else None
             if parents and not active_parents:
                 # Show the (dead) bracket stop for reference, weighted by qty.
                 tot_q = sum(o["filled_qty"] or 0 for o in parents)
