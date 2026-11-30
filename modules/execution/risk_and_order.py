@@ -624,6 +624,16 @@ class RiskAndOrderManager:
         side = OrderSide.BUY if broker_action == "BUY" else OrderSide.SELL
         tif = self._resolve_tif(self.alpaca_config.order_tif)
 
+        # Deterministic client order id: re-submitting the identical
+        # bracket on the same day (e.g. a pipeline re-run) is rejected
+        # by Alpaca itself, so a duplicate can never reach the book
+        # twice even across separate runs.
+        id_day = (now_utc or datetime.now(timezone.utc)).strftime("%Y%m%d")
+        client_order_id = (
+            f"matd-{broker_sym.replace('/', '-')}-{broker_action}-{broker_qty}-"
+            f"{limit_price}-{sl_price}-{tp_price}-{id_day}"
+        )[:128]
+
         if self.alpaca_config.use_limit_orders:
             req = LimitOrderRequest(
                 symbol=broker_sym,
@@ -634,6 +644,7 @@ class RiskAndOrderManager:
                 order_class=OrderClass.BRACKET,
                 take_profit=TakeProfitRequest(limit_price=tp_price),
                 stop_loss=StopLossRequest(stop_price=sl_price),
+                client_order_id=client_order_id,
             )
         else:
             req = MarketOrderRequest(
@@ -644,6 +655,7 @@ class RiskAndOrderManager:
                 order_class=OrderClass.BRACKET,
                 take_profit=TakeProfitRequest(limit_price=tp_price),
                 stop_loss=StopLossRequest(stop_price=sl_price),
+                client_order_id=client_order_id,
             )
 
         payload = req.model_dump(exclude_none=True, mode="json")
@@ -701,11 +713,27 @@ class RiskAndOrderManager:
         pp_map = {str(k).upper().strip(): v for k, v in (proxy_prices or {}).items()}
 
         results = []
+        seen_keys = set()
         for order in orders:
             t_key = order.ticker.upper().strip()
             b_key = str(
                 order.broker_symbol or self.alpaca_config.broker_symbol_map.get(t_key, t_key)
             ).upper().strip()
+            # Dedupe guard: one bracket per broker symbol + side per
+            # staging run. An identical blueprint listed twice (as
+            # happened with GLD on 2026-11-30) must not double the
+            # position's risk; the duplicate is kept in the results
+            # with an explicit status for the audit trail.
+            dedupe_key = (b_key, str(order.action or "").upper().strip())
+            if dedupe_key in seen_keys:
+                order.status = "SKIPPED_DUPLICATE"
+                print(
+                    f"[09:25 Order Staging] Skipped duplicate {dedupe_key[1]} bracket for "
+                    f"{b_key} — one bracket per symbol/side per run."
+                )
+                results.append(order)
+                continue
+            seen_keys.add(dedupe_key)
             c_price = cp_map.get(t_key)
             p_price = pp_map.get(t_key) if t_key in pp_map else pp_map.get(b_key)
             self.stage_alpaca_bracket_order(

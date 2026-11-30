@@ -151,7 +151,11 @@ class AlpacaConfig:
             "USDJPY": "FXY",
         }
     )
-    order_tif: str = field(default_factory=lambda: _env_str("ALPACA_ORDER_TIF", "day").lower())
+    # GTC by default: with DAY, bracket legs expire at the first close
+    # and a held-over position is left without a live stop (observed on
+    # the GLD position, 2026-11-30). GTC keeps entry + legs working
+    # until filled or cancelled. Override with ALPACA_ORDER_TIF=day.
+    order_tif: str = field(default_factory=lambda: _env_str("ALPACA_ORDER_TIF", "gtc").lower())
     use_limit_orders: bool = field(default_factory=lambda: _env_bool("ALPACA_USE_LIMIT_ORDERS", True))
     max_price_staleness_pct: float = field(default_factory=lambda: _env_float("ALPACA_MAX_PRICE_STALENESS_PCT", 0.02))
 

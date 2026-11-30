@@ -90,7 +90,7 @@ class TestConfigSettings(unittest.TestCase):
         cfg = get_config()
         self.assertEqual(cfg.alpaca.broker_symbol_map["XAUUSD"], "GLD")
         self.assertEqual(cfg.alpaca.symbol_map["EURUSD"], "FXE")
-        self.assertEqual(cfg.alpaca.order_tif, "day")
+        self.assertEqual(cfg.alpaca.order_tif, "gtc")
         self.assertTrue(cfg.alpaca.use_limit_orders)
         self.assertTrue(cfg.kronos.use_kv_cache)
         self.assertAlmostEqual(cfg.risk.max_leverage_per_trade, 2.0)
@@ -106,7 +106,7 @@ class TestConfigSettings(unittest.TestCase):
                 "MAX_CONCURRENT_POSITIONS": "6",
                 "KRONOS_USE_KV_CACHE": "false",
                 "MIN_PATH_SNR": "0.28",
-                "ALPACA_ORDER_TIF": "gtc",
+                "ALPACA_ORDER_TIF": "day",
                 "BACKTEST_SLIPPAGE_BPS": "1.75",
             },
         ):
@@ -116,7 +116,7 @@ class TestConfigSettings(unittest.TestCase):
             self.assertFalse(overridden.kronos.use_kv_cache)
             self.assertAlmostEqual(overridden.kronos.min_path_snr, 0.28)
             self.assertAlmostEqual(overridden.risk.min_path_snr, 0.28)
-            self.assertEqual(overridden.alpaca.order_tif, "gtc")
+            self.assertEqual(overridden.alpaca.order_tif, "day")
             self.assertAlmostEqual(overridden.backtest.slippage_bps, 1.75)
 
 
@@ -838,7 +838,7 @@ class TestAlpacaBracketStaging(unittest.TestCase):
         self.assertEqual(payload["symbol"], "GLD")
         self.assertEqual(payload["order_class"], "bracket")
         self.assertEqual(payload["type"], "limit")
-        self.assertEqual(payload["time_in_force"], "day")
+        self.assertEqual(payload["time_in_force"], "gtc")
         self.assertIsInstance(res["request"], LimitOrderRequest)
         self.assertEqual(res["request"].order_class, OrderClass.BRACKET)
         self.assertGreaterEqual(int(payload["qty"]), 1)

@@ -32,6 +32,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+logger = logging.getLogger(__name__)
+
 try:
     import dukascopy_python
     from dukascopy_python import OfferSide, TimeUnit, to_dataframe
@@ -49,7 +51,6 @@ except Exception as _duka_err:  # pragma: no cover
 
 from config.settings import get_config
 
-logger = logging.getLogger(__name__)
 _ATOMIC_WRITE_LOCK = threading.Lock()
 
 # Canonical symbol -> Dukascopy INSTRUMENT_CODE_TO_DATA key
