@@ -38,6 +38,11 @@ class SizedTradeOrder:
     broker_order_id: Optional[str] = None
     broker_symbol: Optional[str] = None
     notional_value: float = 0.0
+    # Sizing transparency: the risk the 1% rule intended, and whether a
+    # leverage cap cut the size below it. The morning brief flags capped
+    # trades so a sub-1% size is never silent.
+    intended_dollar_risk: float = 0.0
+    leverage_capped: bool = False
 
 
 class RiskAndOrderManager:
@@ -379,6 +384,8 @@ class RiskAndOrderManager:
             status="STAGED",
             broker_symbol=broker_sym,
             notional_value=actual_notional,
+            intended_dollar_risk=round(target_dollar_risk, 2),
+            leverage_capped=bool(capped_qty < raw_qty * (1 - 1e-9)),
         )
 
     @staticmethod
@@ -779,6 +786,13 @@ class RiskAndOrderManager:
                 lines.append(f"    • Take Profit 1: {t.take_profit_1:.5f}")
                 lines.append(f"    • Take Profit 2: {t.take_profit_2:.5f}")
                 lines.append(f"    • Take Profit 3: {t.take_profit_3:.5f}")
+                if getattr(t, "leverage_capped", False) and getattr(t, "intended_dollar_risk", 0):
+                    pct = t.dollar_risk / t.intended_dollar_risk * 100 if t.intended_dollar_risk else 0.0
+                    lines.append(
+                        f"    ⚠️ LEVERAGE-CAPPED: sized ${t.dollar_risk:,.2f} "
+                        f"({pct:.0f}% of the intended ${t.intended_dollar_risk:,.2f}) — "
+                        "notional leverage cap bound, not the 1% risk target."
+                    )
                 lines.append(f"    ⚠️ WHY THIS COULD FAIL: {t.why_this_could_fail}")
 
         lines.append("\n" + "=" * 70)

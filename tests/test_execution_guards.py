@@ -32,8 +32,10 @@ except ImportError:
     sys.modules.setdefault("model", _stub)
     sys.modules.setdefault("model.kronos", _stub.kronos)
 
-from config.settings import AlpacaConfig
+from config.settings import AlpacaConfig, RiskConfig
 from modules.execution.risk_and_order import RiskAndOrderManager, SizedTradeOrder
+from modules.trading_agents.committee import TradeProposal
+from modules.world_monitor.scout import MacroBrief
 
 
 def _order(ticker="SPY", action="BUY", qty=10.0, entry=500.0, sl=495.0, tp=510.0):
@@ -93,6 +95,66 @@ def test_client_order_id_is_deterministic():
     # A different bracket must produce a different id.
     r3 = mgr.stage_alpaca_bracket_order(fresh_order(qty=11.0), dry_run=True, now_utc=now)
     assert r3["payload"]["client_order_id"] != cid1
+
+
+def _proposal(entry, stop, tp1, ticker="EURUSD"):
+    return TradeProposal(
+        ticker=ticker,
+        decision="BUY",
+        confidence_score=0.8,
+        entry_price=entry,
+        stop_loss=stop,
+        take_profit_1=tp1,
+        take_profit_2=tp1,
+        take_profit_3=tp1,
+        reward_to_risk=2.0,
+        bull_arguments=[],
+        bear_arguments=[],
+        why_this_could_fail="test",
+        committee_verdict_summary="test",
+    )
+
+
+def _sizer():
+    return RiskAndOrderManager(
+        risk_config=RiskConfig(), alpaca_config=AlpacaConfig(), use_alpaca_client=False
+    )
+
+
+def test_brief_replica_sizes_to_full_one_percent_under_new_caps():
+    # The 2026-11-29 brief's EURUSD setup: under the old 2x cap this sized
+    # to ~$535 (0.53%); at 4x it must reach the intended 1% ($1,000).
+    sized = _sizer().size_trade(_proposal(1.09378, 1.09086, 1.09963), equity=100_000.0)
+    assert sized is not None
+    assert sized.leverage_capped is False
+    assert sized.intended_dollar_risk == 1000.0
+    assert sized.dollar_risk > 990.0
+
+
+def test_ultra_tight_stop_is_capped_and_flagged():
+    # 0.1% stop distance needs 10x notional for 1% risk -> 4x cap binds.
+    sized = _sizer().size_trade(_proposal(1.10000, 1.09890, 1.10220), equity=100_000.0)
+    assert sized is not None
+    assert sized.leverage_capped is True
+    assert sized.intended_dollar_risk == 1000.0
+    assert 395.0 < sized.dollar_risk < 405.0  # 4x x 0.1% = 0.4% of equity
+
+
+def test_brief_flags_leverage_capped_trades(tmp_path):
+    mgr = _sizer()
+    capped = mgr.size_trade(_proposal(1.10000, 1.09890, 1.10220), equity=100_000.0)
+    normal = mgr.size_trade(_proposal(1.09378, 1.09086, 1.09963), equity=100_000.0)
+    macro = MacroBrief(
+        timestamp="2026-12-01T00:00:00+00:00",
+        headline_summary=["Test headline"],
+        geopolitical_risk_score=0.5,
+        market_regime="Inflation Shock",
+        flagged_tickers=[],
+    )
+    brief = mgr.generate_morning_brief(macro, [capped], output_file=tmp_path / "b1.txt")
+    assert "LEVERAGE-CAPPED" in brief
+    brief2 = mgr.generate_morning_brief(macro, [normal], output_file=tmp_path / "b2.txt")
+    assert "LEVERAGE-CAPPED" not in brief2
 
 
 def test_bracket_tif_defaults_to_gtc(monkeypatch):
