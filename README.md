@@ -289,6 +289,8 @@ Add these in **GitHub Repo → Settings → Secrets and variables → Actions**:
 | `/api/predictions` | Prediction ledger records (`?ticker=...&limit=...`) |
 | `/api/resolve` | `POST` endpoint to resolve matured predictions against market bars |
 | `/api/validation` | Multi-year validation JSON payload |
+| `/api/validations` | All bundled validation snapshots, keyed by symbol |
+| `/api/alpaca` | Alpaca paper snapshot for the F3 view: account, positions, orders, fills, 1M equity history, market clock. Returns `{"available": false, "reason": "not_configured"}` when `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` are not set on the server — the F3 view explains what to configure instead of showing fake data |
 
 ---
 

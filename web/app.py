@@ -14,6 +14,7 @@ from fastapi import FastAPI, Query
 from fastapi.responses import HTMLResponse
 
 from config.settings import get_config
+from web.alpaca_service import get_snapshot as get_alpaca_snapshot
 from web.ledger import (
     init_db,
     list_predictions,
@@ -43,6 +44,7 @@ app = FastAPI(
 
 @app.get("/", response_class=HTMLResponse)
 @app.get("/history", response_class=HTMLResponse)
+@app.get("/alpaca", response_class=HTMLResponse)
 def index() -> HTMLResponse:
     html_path = TEMPLATES_DIR / "index.html"
     return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
@@ -97,6 +99,17 @@ def predictions(ticker: Optional[str] = Query(default=None), limit: int = Query(
 def resolve() -> Dict[str, Any]:
     resolved_count = resolve_pending_predictions()
     return {"resolved_now": resolved_count}
+
+
+@app.get("/api/alpaca")
+def alpaca(force: bool = Query(default=False)) -> Dict[str, Any]:
+    """
+    Alpaca paper-trading snapshot: account, positions, orders, fills,
+    1M equity history and market clock. Returns {"available": false,
+    "reason": ...} when keys are not configured or the broker errors —
+    the dashboard renders an honest state either way.
+    """
+    return get_alpaca_snapshot(force=force)
 
 
 @app.get("/api/validation")

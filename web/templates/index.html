@@ -246,6 +246,10 @@
     .span-row { padding: 0 8px 8px; display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 8px; }
     .view { display: flex; flex-direction: column; }
     #view-history { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+    #view-alpaca { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+    .alpaca-cols { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 8px; align-items: start; }
+    .alpaca-cols > .col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    @media (max-width: 1180px) { .alpaca-cols { grid-template-columns: 1fr; } }
 
     /* ---------- Panels ---------- */
     .panel { background: var(--panel); border: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; }
@@ -555,6 +559,7 @@
     <nav class="fn-tabs" aria-label="Views">
       <button id="tab-live" class="fn-tab active" type="button" onclick="switchTab('live')"><span class="fn-key">F1</span> LIVE DESK</button>
       <button id="tab-history" class="fn-tab" type="button" onclick="switchTab('history')"><span class="fn-key">F2</span> LEDGER / VALIDATION</button>
+      <button id="tab-alpaca" class="fn-tab" type="button" onclick="switchTab('alpaca')"><span class="fn-key">F3</span> ALPACA PAPER</button>
     </nav>
     <div class="topbar-right">
       <div class="clock-cell">
@@ -587,6 +592,7 @@
     <div class="stat-cell"><span class="s-label">GATE</span><span id="st-gate" class="s-val">≥70%</span></div>
     <div class="stat-cell"><span class="s-label">MANDATE</span><span id="st-mandate" class="s-val">1.0% · R:R ≥ 2.0</span></div>
     <div class="stat-cell"><span class="s-label">LEDGER</span><span id="st-ledger" class="s-val">—</span></div>
+    <div class="stat-cell"><span class="s-label">ALPACA</span><span id="st-alpaca" class="s-val">—</span></div>
     <div class="stat-cell"><span class="s-label">RUN</span><span id="st-run" class="s-val">—</span></div>
     <div class="stat-cell"><span class="s-label">UPDATED</span><span id="st-updated" class="s-val">—</span></div>
   </div>
@@ -783,10 +789,96 @@
     </section>
   </div>
 
+  <!-- ============ VIEW: ALPACA PAPER ============ -->
+  <div id="view-alpaca" class="hidden">
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Alpaca Paper Account</h2>
+        <span id="alpaca-meta" class="panel-meta">—</span>
+      </div>
+      <div class="stat-strip" id="alpaca-stats"></div>
+      <div id="alpaca-body"><div class="empty">LOADING ALPACA ACCOUNT…</div></div>
+    </section>
+
+    <div class="alpaca-cols">
+      <div class="col">
+        <section class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Equity — Last Month (Daily)</h2>
+            <span id="alpaca-eq-meta" class="panel-meta">—</span>
+          </div>
+          <div id="alpaca-equity"><div class="empty">—</div></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Open Positions</h2>
+            <span id="alpaca-pos-meta" class="panel-meta">—</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr>
+                <th>Symbol</th><th>Side</th>
+                <th class="num">Qty</th><th class="num">Avg Entry</th><th class="num">Price</th>
+                <th class="num">Mkt Value</th><th class="num">Cost Basis</th>
+                <th class="num">Unreal. $</th><th class="num">Unreal. %</th><th class="num">Today %</th>
+              </tr></thead>
+              <tbody id="alpaca-positions"><tr><td colspan="10" class="empty">—</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <div class="col">
+        <section class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Account Detail</h2>
+            <span class="panel-meta">AS REPORTED BY ALPACA</span>
+          </div>
+          <div class="panel-body" id="alpaca-account"><div class="empty">—</div></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Market Clock</h2>
+            <span class="panel-meta">US EQUITIES</span>
+          </div>
+          <div class="panel-body" id="alpaca-clock"><div class="empty">—</div></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Recent Fills</h2>
+            <span class="panel-meta">ACCOUNT ACTIVITY</span>
+          </div>
+          <div id="alpaca-fills"><div class="empty">—</div></div>
+        </section>
+      </div>
+    </div>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Orders — Last 50 (All Statuses)</h2>
+        <span id="alpaca-orders-meta" class="panel-meta">—</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th>Submitted (UTC)</th><th>Symbol</th><th>Side</th><th>Type</th>
+            <th class="num">Qty</th><th class="num">Filled</th>
+            <th class="num">Limit</th><th class="num">Stop</th><th class="num">Avg Fill</th>
+            <th>Status</th><th>TIF</th>
+          </tr></thead>
+          <tbody id="alpaca-orders"><tr><td colspan="11" class="empty">—</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
   <footer class="footerbar">
     <span><b>MATD</b> · paper trading &amp; research only — not financial advice</span>
-    <span>Sources: ledger DB · static validation bundle</span>
-    <span>Keys: <b>1</b> desk · <b>2</b> ledger · <b>R</b> sync · <b>/</b> search</span>
+    <span>Sources: ledger DB · static validation bundle · Alpaca paper API</span>
+    <span>Keys: <b>1</b> desk · <b>2</b> ledger · <b>3</b> alpaca · <b>R</b> sync · <b>/</b> search</span>
     <span id="foot-updated">—</span>
   </footer>
 
@@ -943,13 +1035,13 @@
 
     /* ================= tabs / keys ================= */
     function switchTab(tab) {
-      const live = tab === "live";
-      $("view-live").classList.toggle("hidden", !live);
-      $("view-history").classList.toggle("hidden", live);
-      $("tab-live").classList.toggle("active", live);
-      $("tab-history").classList.toggle("active", !live);
-      const path = live ? "/" : "/history";
-      if (window.location.pathname !== path) window.history.replaceState({}, "", path);
+      const views = { live: "/", history: "/history", alpaca: "/alpaca" };
+      if (!(tab in views)) tab = "live";
+      for (const name of Object.keys(views)) {
+        $("view-" + name).classList.toggle("hidden", name !== tab);
+        $("tab-" + name).classList.toggle("active", name === tab);
+      }
+      if (window.location.pathname !== views[tab]) window.history.replaceState({}, "", views[tab]);
     }
     document.addEventListener("keydown", (e) => {
       const tag = (e.target.tagName || "").toLowerCase();
@@ -959,6 +1051,7 @@
       }
       if (e.key === "1") switchTab("live");
       else if (e.key === "2") switchTab("history");
+      else if (e.key === "3") switchTab("alpaca");
       else if (e.key === "r" || e.key === "R") refreshAll(true);
       else if (e.key === "/") { e.preventDefault(); switchTab("history"); $("q-search").focus(); }
     });
@@ -1519,11 +1612,187 @@
         <tbody>${sensRows}</tbody></table></div>` : ""}`;
     }
 
+    /* ================= alpaca paper ================= */
+    function fmtMoney(v, dec = 2) {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+      const n = Number(v);
+      return (n < 0 ? "−$" : "$") + fmtNum(Math.abs(n), dec);
+    }
+    function fmtSignedPct(v) {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+      const n = Number(v);
+      return (n >= 0 ? "+" : "−") + fmtNum(Math.abs(n), 2) + "%";
+    }
+    function fmtEt(iso) {
+      if (!iso) return "—";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return "—";
+      return new Intl.DateTimeFormat("en-GB", { timeZone: "America/New_York", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(d) + " ET";
+    }
+    function orderStatusTag(st) {
+      const s = String(st || "").toUpperCase();
+      if (s === "FILLED") return `<span class="tag tag-blue">FILLED</span>`;
+      if (["NEW", "ACCEPTED", "PENDING_NEW", "PARTIALLY_FILLED", "ACCEPTED_FOR_BIDDING"].includes(s)) return `<span class="tag tag-amber">${esc(s)}</span>`;
+      if (["CANCELED", "EXPIRED", "REJECTED", "SUSPENDED"].includes(s)) return `<span class="tag" style="color:var(--down);border-color:var(--down-dim);">${esc(s)}</span>`;
+      return `<span class="tag">${esc(s)}</span>`;
+    }
+    function buildAcctEquitySvg(history) {
+      const pts = (history && history.points) || [];
+      if (pts.length < 2) return `<div class="empty">NO EQUITY HISTORY RETURNED</div>`;
+      const vals = pts.map((p) => Number(p.equity));
+      const minV = Math.min(...vals), maxV = Math.max(...vals), span = Math.max(maxV - minV, 1);
+      const W = 900, H = 150, pad = 8;
+      const xy = vals.map((v, i) => [pad + (i / (vals.length - 1)) * (W - pad * 2), H - pad - ((v - minV) / span) * (H - pad * 2)]);
+      const line = xy.map((p) => p.map((n) => n.toFixed(1)).join(",")).join(" ");
+      const area = `${pad},${H - pad} ` + line + ` ${W - pad},${H - pad}`;
+      const pl = history.profit_loss, plPct = history.profit_loss_pct;
+      return `<div class="chart-box">
+        <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+          <span class="mono" style="font-size:10.5px;letter-spacing:.08em;color:var(--text-dim);">PAPER EQUITY · 1M DAILY · ${pts.length} POINTS</span>
+          <span class="mono ${(pl || 0) >= 0 ? "up" : "down"}" style="font-weight:600;">${pl == null ? "" : fmtMoney(pl, 0) + " (" + fmtSignedPct(plPct) + ")"} · RANGE $${fmtNum(minV, 0)} – $${fmtNum(maxV, 0)}</span>
+        </div>
+        <svg class="equity-svg" style="height:150px;" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Alpaca paper equity, last month">
+          <polygon points="${area}" fill="rgba(91,147,230,.10)"/>
+          <polyline fill="none" stroke="#5b93e6" stroke-width="1.8" points="${line}"/>
+        </svg>
+      </div>`;
+    }
+    const ALPACA_REASONS = {
+      not_configured: `<b>Alpaca is not connected on this server.</b> No API keys are configured, so there is no account data to show — and nothing here is simulated. Add <span class="mono">ALPACA_API_KEY</span> and <span class="mono">ALPACA_SECRET_KEY</span> (paper keys, with <span class="mono">ALPACA_PAPER=true</span>) to the deployment environment — Railway → your service → Variables — and redeploy. This page will then show the live paper account: equity, positions, orders, fills and the market clock.`,
+      auth_failed: `<b>Alpaca rejected the configured keys.</b> The server has ALPACA_API_KEY / ALPACA_SECRET_KEY set, but Alpaca refused them. Usual causes: the keys are from a live account while ALPACA_PAPER=true (or the reverse), the keys were regenerated, or a stray space crept into the variable. Fix the variables on the server and redeploy.`,
+      unreachable: `<b>Alpaca could not be reached from the server.</b> The keys are configured, but the request to Alpaca failed or timed out. This is usually transient — use SYNC to retry.`,
+      error: `<b>The Alpaca request failed.</b> Keys are configured, but the snapshot could not be built. Use SYNC to retry; if it persists, check the server logs.`,
+    };
+    async function loadAlpaca() {
+      let data;
+      try {
+        const res = await fetch("/api/alpaca");
+        data = await res.json();
+      } catch (e) {
+        $("st-alpaca").textContent = "UNREACHABLE";
+        return;
+      }
+      const statsEl = $("alpaca-stats");
+      const bodyEl = $("alpaca-body");
+      if (!data.available) {
+        $("st-alpaca").innerHTML = data.reason === "not_configured" ? "NOT CONNECTED" : `<span class="stale">${esc(String(data.reason || "error").replace("_", " ").toUpperCase())}</span>`;
+        $("alpaca-meta").textContent = data.paper === false ? "LIVE KEYS · ERROR" : "PAPER · NOT AVAILABLE";
+        statsEl.innerHTML = "";
+        bodyEl.innerHTML = `<div class="panel-body dim" style="line-height:1.7;max-width:900px;">${ALPACA_REASONS[data.reason] || ALPACA_REASONS.error}</div>`;
+        $("alpaca-equity").innerHTML = `<div class="empty">—</div>`;
+        $("alpaca-positions").innerHTML = `<tr><td colspan="10" class="empty">—</td></tr>`;
+        $("alpaca-account").innerHTML = `<div class="empty">—</div>`;
+        $("alpaca-clock").innerHTML = `<div class="empty">—</div>`;
+        $("alpaca-fills").innerHTML = `<div class="empty">—</div>`;
+        $("alpaca-orders").innerHTML = `<tr><td colspan="11" class="empty">—</td></tr>`;
+        return;
+      }
+
+      const a = data.account || {};
+      const positions = data.positions || [];
+      const orders = data.orders || [];
+      const fills = data.activities || [];
+      const unrealTotal = positions.reduce((s, p) => s + (Number(p.unrealized_pl) || 0), 0);
+
+      $("st-alpaca").textContent = a.equity != null ? "EQ " + fmtMoney(a.equity, 0) : "CONNECTED";
+      $("alpaca-meta").textContent = `${data.paper === false ? "LIVE" : "PAPER"} · ACCT ${a.account_number_masked || "••••"} · AS OF ${fmtTs(data.fetched_at)} UTC`;
+
+      const box = (label, val, cls = "") => `<div class="stat-box"><div class="sb-label">${label}</div><div class="sb-val ${cls}">${val}</div></div>`;
+      statsEl.innerHTML =
+        box("Equity", fmtMoney(a.equity)) +
+        box("Day P&L", (a.day_pnl == null ? "—" : (a.day_pnl >= 0 ? "+" : "−") + "$" + fmtNum(Math.abs(a.day_pnl)) + ` <span style="font-size:12px;">(${fmtSignedPct(a.day_pnl_pct)})</span>`), a.day_pnl == null ? "" : a.day_pnl >= 0 ? "up" : "down") +
+        box("Cash", fmtMoney(a.cash)) +
+        box("Buying power", fmtMoney(a.buying_power)) +
+        box("Portfolio value", fmtMoney(a.portfolio_value)) +
+        box("Positions", `${positions.length} <span class="${unrealTotal >= 0 ? "up" : "down"}" style="font-size:12px;">${positions.length ? fmtMoney(unrealTotal) : ""}</span>`);
+
+      bodyEl.innerHTML = "";
+
+      /* equity curve */
+      $("alpaca-eq-meta").textContent = data.history ? `1M · BASE ${fmtMoney(data.history.base_value, 0)}` : "—";
+      $("alpaca-equity").innerHTML = buildAcctEquitySvg(data.history);
+
+      /* positions */
+      $("alpaca-pos-meta").textContent = `${positions.length} OPEN · UNREALIZED ${fmtMoney(unrealTotal)}`;
+      $("alpaca-positions").innerHTML = positions.length ? positions.map((p) => `
+        <tr>
+          <td class="tkr">${esc(p.symbol)}<div class="faint mono" style="font-size:9.5px;font-weight:400;">${esc(p.asset_class || "")} · ${esc(p.exchange || "")}</div></td>
+          <td>${String(p.side).toUpperCase() === "SHORT" ? '<span class="tag tag-sell">SHORT</span>' : '<span class="tag tag-buy">LONG</span>'}</td>
+          <td class="num">${fmtNum(p.qty, 4)}</td>
+          <td class="num">${fmtPrice(p.avg_entry_price, p.symbol)}</td>
+          <td class="num">${fmtPrice(p.current_price, p.symbol)}</td>
+          <td class="num">${fmtMoney(p.market_value)}</td>
+          <td class="num">${fmtMoney(p.cost_basis)}</td>
+          <td class="num ${Number(p.unrealized_pl) >= 0 ? "up" : "down"}">${fmtMoney(p.unrealized_pl)}</td>
+          <td class="num ${Number(p.unrealized_pl_pct) >= 0 ? "up" : "down"}">${fmtSignedPct(p.unrealized_pl_pct)}</td>
+          <td class="num ${Number(p.change_today_pct) >= 0 ? "up" : "down"}">${fmtSignedPct(p.change_today_pct)}</td>
+        </tr>`).join("")
+        : `<tr><td colspan="10" class="empty">NO OPEN POSITIONS — DESK STAGES BRACKETS FOR 09:25 ET; FILLS WILL APPEAR HERE</td></tr>`;
+
+      /* account detail */
+      const flag = (label, on, badWhenTrue = true) => `<div class="kv"><span class="kv-k">${label}</span><span class="kv-v ${on ? (badWhenTrue ? "down" : "up") : ""}">${on ? "YES" : "NO"}</span></div>`;
+      $("alpaca-account").innerHTML =
+        `<div class="kv"><span class="kv-k">Status</span><span class="kv-v">${esc(a.status || "—")}</span></div>` +
+        `<div class="kv"><span class="kv-k">Currency</span><span class="kv-v">${esc(a.currency || "USD")}</span></div>` +
+        `<div class="kv"><span class="kv-k">Last equity (prev close)</span><span class="kv-v">${fmtMoney(a.last_equity)}</span></div>` +
+        `<div class="kv"><span class="kv-k">Reg-T buying power</span><span class="kv-v">${fmtMoney(a.regt_buying_power)}</span></div>` +
+        `<div class="kv"><span class="kv-k">Day-trading buying power</span><span class="kv-v">${fmtMoney(a.daytrading_buying_power)}</span></div>` +
+        `<div class="kv"><span class="kv-k">Non-marginable buying power</span><span class="kv-v">${fmtMoney(a.non_marginable_buying_power)}</span></div>` +
+        `<div class="kv"><span class="kv-k">Long / short market value</span><span class="kv-v">${fmtMoney(a.long_market_value, 0)} / ${fmtMoney(a.short_market_value, 0)}</span></div>` +
+        `<div class="kv"><span class="kv-k">Initial / maintenance margin</span><span class="kv-v">${fmtMoney(a.initial_margin, 0)} / ${fmtMoney(a.maintenance_margin, 0)}</span></div>` +
+        `<div class="kv"><span class="kv-k">Margin multiplier</span><span class="kv-v">${esc(a.multiplier ?? "—")}×</span></div>` +
+        `<div class="kv"><span class="kv-k">Pattern day trader</span><span class="kv-v">${a.pattern_day_trader ? "YES" : "NO"} · ${a.daytrade_count ?? 0} day trades (3d)</span></div>` +
+        `<div class="kv"><span class="kv-k">Accrued fees</span><span class="kv-v">${fmtMoney(a.accrued_fees)}</span></div>` +
+        `<div class="kv"><span class="kv-k">Pending transfers out / in</span><span class="kv-v">${fmtMoney(a.pending_transfer_out, 0)} / ${fmtMoney(a.pending_transfer_in, 0)}</span></div>` +
+        flag("Trading blocked", a.trading_blocked) +
+        flag("Account blocked", a.account_blocked) +
+        flag("Transfers blocked", a.transfers_blocked) +
+        flag("Shorting enabled", a.shorting_enabled, false);
+
+      /* clock */
+      const c = data.clock;
+      $("alpaca-clock").innerHTML = c ? `
+        <div class="kv"><span class="kv-k">Market</span><span class="kv-v ${c.is_open ? "up" : "down"}">${c.is_open ? "OPEN" : "CLOSED"}</span></div>
+        <div class="kv"><span class="kv-k">Alpaca time</span><span class="kv-v">${fmtEt(c.timestamp)}</span></div>
+        <div class="kv"><span class="kv-k">Next open</span><span class="kv-v">${fmtEt(c.next_open)}</span></div>
+        <div class="kv"><span class="kv-k">Next close</span><span class="kv-v">${fmtEt(c.next_close)}</span></div>`
+        : `<div class="empty">CLOCK UNAVAILABLE</div>`;
+
+      /* fills */
+      $("alpaca-fills").innerHTML = fills.length ? fills.map((f) => `
+        <div class="wire-item">
+          <span class="wire-idx">${String(f.side || "").toUpperCase() === "SELL" ? '<span class="down">S</span>' : '<span class="up">B</span>'}</span>
+          <span><span class="mono" style="color:var(--text);font-weight:600;">${esc(f.symbol || "")}</span>
+          <span class="dim"> ${fmtNum(f.qty, 4)} @ ${fmtPrice(f.price, f.symbol || "")}</span>
+          <span class="faint mono" style="font-size:10.5px;float:right;">${fmtTs(f.transaction_time)}</span></span>
+        </div>`).join("")
+        : `<div class="empty">NO FILLS IN RECENT ACTIVITY</div>`;
+
+      /* orders */
+      const openCount = orders.filter((o) => ["NEW", "ACCEPTED", "PENDING_NEW", "PARTIALLY_FILLED"].includes(String(o.status).toUpperCase())).length;
+      $("alpaca-orders-meta").textContent = `${orders.length} SHOWN · ${openCount} OPEN`;
+      $("alpaca-orders").innerHTML = orders.length ? orders.map((o) => `
+        <tr>
+          <td class="num" style="font-size:11.5px;">${fmtTs(o.submitted_at)}</td>
+          <td class="tkr">${esc(o.symbol)}${o.legs ? `<div class="faint mono" style="font-size:9.5px;font-weight:400;">BRACKET · ${o.legs} LEGS</div>` : ""}</td>
+          <td>${String(o.side).toUpperCase() === "SELL" ? '<span class="tag tag-sell">SELL</span>' : '<span class="tag tag-buy">BUY</span>'}</td>
+          <td class="mono" style="font-size:11.5px;">${esc(String(o.type || "").toUpperCase())}</td>
+          <td class="num">${fmtNum(o.qty, 4)}</td>
+          <td class="num">${fmtNum(o.filled_qty, 4)}</td>
+          <td class="num">${fmtPrice(o.limit_price, o.symbol)}</td>
+          <td class="num">${fmtPrice(o.stop_price, o.symbol)}</td>
+          <td class="num">${fmtPrice(o.filled_avg_price, o.symbol)}</td>
+          <td>${orderStatusTag(o.status)}</td>
+          <td class="mono" style="font-size:11.5px;">${esc(String(o.time_in_force || "").toUpperCase())}</td>
+        </tr>`).join("")
+        : `<tr><td colspan="11" class="empty">NO ORDERS ON THIS ACCOUNT YET</td></tr>`;
+    }
+
     async function refreshAll(manual) {
       const btn = $("btn-sync");
       btn.disabled = true;
       try {
-        await Promise.all([loadOverview(), loadPredictions(), loadValidation()]);
+        await Promise.all([loadOverview(), loadPredictions(), loadValidation(), loadAlpaca()]);
         _lastUpdated = new Date();
         const t = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(_lastUpdated);
         $("st-updated").textContent = t;
@@ -1539,6 +1808,7 @@
     /* ================= init ================= */
     (function init() {
       if (window.location.pathname === "/history") switchTab("history");
+      else if (window.location.pathname === "/alpaca") switchTab("alpaca");
       renderSessions();
       renderPipeline();
       tickClocks();
