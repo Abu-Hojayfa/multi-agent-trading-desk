@@ -146,30 +146,30 @@ class _DeadBracketClient(_FakeClient):
         orders = super().get_orders(req)
         for leg in orders[0].legs:
             leg.status = "canceled" if leg.type == "stop" else "expired"
+        base = dict(
+            symbol="SPY",
+            asset_class="us_equity",
+            side="sell",
+            order_class="simple",
+            time_in_force="gtc",
+            qty="100",
+            filled_qty="0",
+            filled_avg_price=None,
+            trail_price=None,
+            trail_percent=None,
+            status="accepted",
+            extended_hours=False,
+            submitted_at=datetime(2026, 11, 30, 23, 14, tzinfo=timezone.utc),
+            filled_at=None,
+            canceled_at=None,
+            expired_at=None,
+            legs=[],
+        )
         orders.append(
-            SimpleNamespace(
-                id="stop-1",
-                symbol="SPY",
-                asset_class="us_equity",
-                side="sell",
-                type="stop",
-                order_class="simple",
-                time_in_force="gtc",
-                qty="100",
-                filled_qty="0",
-                filled_avg_price=None,
-                limit_price=None,
-                stop_price="494.00",
-                trail_price=None,
-                trail_percent=None,
-                status="accepted",
-                extended_hours=False,
-                submitted_at=datetime(2026, 11, 30, 23, 14, tzinfo=timezone.utc),
-                filled_at=None,
-                canceled_at=None,
-                expired_at=None,
-                legs=[],
-            )
+            SimpleNamespace(id="stop-1", type="stop", limit_price=None, stop_price="494.00", **base)
+        )
+        orders.append(
+            SimpleNamespace(id="tp-1", type="limit", limit_price="512.00", stop_price=None, **base)
         )
         return orders
 
@@ -182,6 +182,10 @@ def test_standalone_stop_protects_when_bracket_dead():
     assert pos["stop_price"] == 494.0
     assert pos["risk_dollars"] == 600.0
     assert snap["account"]["open_risk_dollars"] == 600.0
+    # The standalone GTC limit order is the live take-profit (the dead
+    # bracket's 510 TP must not be the one reported as active).
+    assert pos["tp_active"] is True
+    assert pos["take_profit_price"] == 512.0
 
 
 def test_snapshot_serializes_full_account():
@@ -216,6 +220,8 @@ def test_snapshot_serializes_full_account():
     assert pos["stop_active"] is True
     assert pos["risk_dollars"] == 500.0
     assert pos["risk_coverage"] == 1.0
+    assert pos["take_profit_price"] == 510.0
+    assert pos["tp_active"] is True
     assert acct["open_risk_dollars"] == 500.0
     assert round(acct["open_risk_pct"], 2) == 0.49
 

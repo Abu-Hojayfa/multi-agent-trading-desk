@@ -271,6 +271,8 @@ def _fetch_core(client: Any) -> Dict[str, Any]:
                 else None,
                 "stop_price": None,
                 "stop_active": None,
+                "take_profit_price": None,
+                "tp_active": None,
                 "risk_dollars": None,
                 "risk_pct": None,
                 "risk_coverage": None,
@@ -339,6 +341,51 @@ def _fetch_core(client: Any) -> Dict[str, Any]:
                     pos["risk_dollars"] = risk
                     pos["risk_pct"] = (risk / equity * 100.0) if equity else None
                     pos["risk_coverage"] = covered / abs(pos["qty"])
+            # Take-profit gets the same treatment as the stop: live bracket
+            # TP legs and standalone limit exits count; a dead bracket TP
+            # (e.g. DAY expiry) is shown for reference, flagged not-live.
+            tp_parents = [
+                o
+                for o in orders
+                if o["symbol"] == pos["symbol"]
+                and o["take_profit_price"] is not None
+                and (o["filled_qty"] or 0) > 0
+            ]
+            live_tp = []
+            for o in tp_parents:
+                tp_leg = next(
+                    (l for l in o["legs"] if l.get("stop_price") is None and l.get("limit_price") is not None),
+                    None,
+                )
+                if tp_leg is None or tp_leg.get("status") in (
+                    "NEW", "HELD", "ACCEPTED", "PENDING_NEW", "ACCEPTED_FOR_BIDDING", "CALCULATED",
+                ):
+                    live_tp.append(o)
+            standalone_tp = [
+                {"take_profit_price": o["limit_price"], "filled_qty": o["qty"]}
+                for o in orders
+                if o["symbol"] == pos["symbol"]
+                and o["type"] == "LIMIT"
+                and o["limit_price"] is not None
+                and o["status"] in ("NEW", "ACCEPTED", "PENDING_NEW", "HELD", "ACCEPTED_FOR_BIDDING")
+                and ((pos_qty > 0 and o["side"] == "SELL") or (pos_qty < 0 and o["side"] == "BUY"))
+            ]
+            tp_sources = live_tp + standalone_tp
+            pos["tp_active"] = bool(tp_sources) if (tp_parents or standalone_tp) else None
+            ref_tp = tp_sources or tp_parents
+            if ref_tp and pos["qty"]:
+                remaining = abs(pos["qty"])
+                tp_weighted = 0.0
+                tp_covered = 0.0
+                for o in ref_tp:
+                    q = min(o["filled_qty"] or 0, remaining)
+                    if q <= 0:
+                        break
+                    tp_weighted += o["take_profit_price"] * q
+                    tp_covered += q
+                    remaining -= q
+                if tp_covered > 0:
+                    pos["take_profit_price"] = tp_weighted / tp_covered
             positions.append(pos)
         base["positions"] = positions
     except Exception:
