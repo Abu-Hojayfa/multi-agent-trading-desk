@@ -405,6 +405,20 @@ def run_overnight_pipeline(
     except Exception as exc:
         print(f"[Expiry Sweep] skipped: {exc}", flush=True)
 
+    # Same sweep for the cTrader demo (FIX): only desk-tagged,
+    # never-filled entries from previous days. No-op when the FIX
+    # credentials are not configured.
+    try:
+        from modules.execution.ctrader_execution import CTraderExecutionDesk
+
+        for c in CTraderExecutionDesk().cancel_stale_entries(dry_run=dry_run):
+            sweep_notes.append(
+                f"cTrader: expired stale entry (order {c['order_id']}) staged "
+                f"{str(c['submitted_at'])[:10]} never filled — {c['result']}."
+            )
+    except Exception as exc:
+        print(f"[cTrader Expiry Sweep] skipped: {exc}", flush=True)
+
     # 5. 07:30 UTC Morning Brief Delivery
     print("\n[07:30 Morning Brief]", flush=True)
     brief_text = risk_manager.generate_morning_brief(macro_brief, sized_trades, notes=sweep_notes)
@@ -444,6 +458,20 @@ def run_overnight_pipeline(
         proxy_prices=proxy_prices or None,
     )
     print(f"Staged {len(staged)} bracket orders ({'dry-run' if dry_run else 'live/paper'}).", flush=True)
+
+    # Mirror the same blueprints onto the cTrader demo via FIX
+    # (real spot instruments instead of ETF proxies). No-op when
+    # the FIX credentials are not configured.
+    try:
+        from modules.execution.ctrader_execution import CTraderExecutionDesk
+
+        cdesk = CTraderExecutionDesk()
+        if cdesk.configured():
+            c_results = cdesk.stage_orders(sized_trades, dry_run=dry_run)
+            submitted = sum(1 for r in c_results if r["status"] == "SUBMITTED")
+            print(f"[cTrader Staging] {submitted}/{len(c_results)} blueprints submitted to the cTrader demo.", flush=True)
+    except Exception as exc:
+        print(f"[cTrader Staging] skipped: {exc}", flush=True)
 
     try:
         from web.ledger import record_pipeline_snapshot

@@ -32,7 +32,11 @@ Design rules (same as the other broker services):
   {"available": False, "reason": ...}; no fake data, ever.
 - Nothing polls cTrader server-side; refreshes are driven by open
   dashboard pages only, with a short cache (small hosting plan).
-- This module only ever READS: it sends no order messages.
+- The snapshot path in this module only ever READS. The session
+  class also exposes order verbs (NewOrderSingle / cancel), used
+  exclusively by modules/execution/ctrader_execution.py — the
+  desk's cTrader execution desk, which stages the same blueprints
+  as Alpaca when the pipeline runs.
 """
 
 from __future__ import annotations
@@ -348,6 +352,47 @@ class _FixSession:
 
         self._collect(6.0, on_msg)
         return reports
+
+    def new_order_single(self, fields: List[Tuple[int, str]], cl_ord_id: str) -> Optional[List[Tuple[str, str]]]:
+        """Send a NewOrderSingle and return its Execution Report
+        (or the Business Message Reject), or None on timeout."""
+        self._send("D", fields)
+        outcome: Dict[str, Any] = {}
+
+        def on_msg(msg: List[Tuple[str, str]]) -> bool:
+            t = first(msg, "35")
+            if t == "8" and first(msg, "11") == cl_ord_id:
+                outcome["report"] = msg
+                return True
+            if t == "j" and first(msg, "379") == cl_ord_id:
+                outcome["report"] = msg
+                return True
+            return False
+
+        self._collect(8.0, on_msg)
+        return outcome.get("report")
+
+    def cancel_order(self, orig_cl_ord_id: str, order_id: str, new_cl_ord_id: str) -> Optional[List[Tuple[str, str]]]:
+        """Send an Order Cancel Request and return the resulting
+        Execution Report or Order Cancel Reject, or None on timeout."""
+        fields: List[Tuple[int, str]] = [(41, orig_cl_ord_id), (11, new_cl_ord_id)]
+        if order_id:
+            fields.append((37, order_id))
+        self._send("F", fields)
+        outcome: Dict[str, Any] = {}
+
+        def on_msg(msg: List[Tuple[str, str]]) -> bool:
+            t = first(msg, "35")
+            if t == "8" and (first(msg, "11") == new_cl_ord_id or first(msg, "41") == orig_cl_ord_id):
+                outcome["report"] = msg
+                return True
+            if t == "9" and first(msg, "11") == new_cl_ord_id:
+                outcome["report"] = msg
+                return True
+            return False
+
+        self._collect(8.0, on_msg)
+        return outcome.get("report")
 
 
 def _open_session(cfg: Dict[str, Any], sub_id: str) -> _FixSession:
