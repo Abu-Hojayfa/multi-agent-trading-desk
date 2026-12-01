@@ -52,6 +52,9 @@ jobs:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
           ALPACA_PAPER: "true"
+          CTRADER_FIX_HOST: ${{ secrets.CTRADER_FIX_HOST }}
+          CTRADER_FIX_SENDER_COMP_ID: ${{ secrets.CTRADER_FIX_SENDER_COMP_ID }}
+          CTRADER_FIX_PASSWORD: ${{ secrets.CTRADER_FIX_PASSWORD }}
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
           WORLDMONITOR_API_KEY: ${{ secrets.WORLDMONITOR_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
