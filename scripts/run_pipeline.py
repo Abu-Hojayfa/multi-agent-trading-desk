@@ -405,9 +405,9 @@ def run_overnight_pipeline(
     except Exception as exc:
         print(f"[Expiry Sweep] skipped: {exc}", flush=True)
 
-    # Same sweep for the cTrader demo (Open API): only desk-tagged,
-    # never-filled entries from previous days. No-op when the Open
-    # API app is not configured/authorized.
+    # Same sweep for the cTrader demo (FIX): only desk-tagged,
+    # never-filled entries from previous days. No-op when the FIX
+    # credentials are not configured.
     try:
         from modules.execution.ctrader_execution import CTraderExecutionDesk
 
@@ -459,9 +459,9 @@ def run_overnight_pipeline(
     )
     print(f"Staged {len(staged)} bracket orders ({'dry-run' if dry_run else 'live/paper'}).", flush=True)
 
-    # Mirror the same blueprints onto the cTrader demo via the
-    # Open API (real spot instruments instead of ETF proxies).
-    # No-op when the Open API app is not configured/authorized.
+    # Mirror the same blueprints onto the cTrader demo via FIX
+    # (real spot instruments instead of ETF proxies). No-op when
+    # the FIX credentials are not configured.
     try:
         from modules.execution.ctrader_execution import CTraderExecutionDesk
 
