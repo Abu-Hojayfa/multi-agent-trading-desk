@@ -933,7 +933,7 @@
     <section class="panel">
       <div class="panel-head">
         <h2 class="panel-title">Account Detail</h2>
-        <span class="panel-meta">AS REPORTED BY CTRADER</span>
+        <span class="panel-meta">VIA FIX API · READ-ONLY</span>
       </div>
       <div class="panel-body" id="ctrader-account"><div class="empty">—</div></div>
     </section>
@@ -1913,11 +1913,10 @@
       }
     }
     const CTRADER_REASONS = {
-      not_configured: `<b>cTrader is not connected on this server.</b> No Open API application is configured, so there is no account data to show — and nothing here is simulated. Setup is <b>free</b>: (1) open a free <b>IC Markets cTrader demo</b> account; (2) in your cTrader ID settings → Open API, create an application and add the redirect URI <span class="mono">https://matd.up.railway.app/ctrader/callback</span>; (3) add <span class="mono">CTRADER_CLIENT_ID</span> and <span class="mono">CTRADER_CLIENT_SECRET</span> to the deployment environment — Railway → your service → Variables — and redeploy; (4) come back here and approve access once. This page will then show the demo account trading the real spot instruments — XAUUSD, EURUSD, GBPUSD, USDJPY — the same instruments the strategy was backtested on.`,
-      not_authorized: `<b>The cTrader app is configured — it just needs your approval once.</b> <a href="/ctrader/connect" style="color:var(--amber);font-weight:700;">CONNECT CTRADER →</a> You'll be sent to Spotware's official approval page; after you approve, you'll land back here and this tab goes live. The desk only ever <i>reads</i> the account — it never sends orders to cTrader.`,
-      auth_failed: `<b>cTrader rejected the stored authorization.</b> The refresh token may have been revoked in your cTrader ID settings, or the app credentials changed. Re-approve via <a href="/ctrader/connect" style="color:var(--amber);font-weight:700;">/ctrader/connect</a>; if it persists, check CTRADER_CLIENT_ID / CTRADER_CLIENT_SECRET on the server.`,
-      unreachable: `<b>cTrader could not be reached from the server.</b> The app is configured, but the request failed or timed out. This is usually transient — use SYNC to retry.`,
-      error: `<b>The cTrader request failed.</b> The app is configured, but the snapshot could not be built. Use SYNC to retry; if it persists, check the server logs.`,
+      not_configured: `<b>cTrader is not connected on this server.</b> No FIX credentials are configured, so there is no account data to show — and nothing here is simulated. Setup is <b>free</b>: (1) open a free <b>IC Markets cTrader demo</b> account; (2) in the cTrader app → <b>Settings → FIX API</b>, set a FIX password, then copy the connection details shown there; (3) add <span class="mono">CTRADER_FIX_HOST</span>, <span class="mono">CTRADER_FIX_SENDER_COMP_ID</span> and <span class="mono">CTRADER_FIX_PASSWORD</span> to the deployment environment — Railway → your service → Variables — and redeploy. This page will then show the demo account's positions and pending orders in the real spot instruments — XAUUSD, EURUSD, GBPUSD, USDJPY. Note: Spotware's FIX API cannot report balance or margin, so those live only in the cTrader app; positions, stops and live prices are all here.`,
+      auth_failed: `<b>cTrader rejected the FIX logon.</b> Check the three variables against Settings → FIX API in the cTrader app: the host, the exact SenderCompID (e.g. <span class="mono">demo.icmarkets.1234567</span>), and the FIX password you set on that page (it is separate from your cTrader login password). Also check CTRADER_FIX_TARGET_COMP_ID matches the TargetCompID shown there.`,
+      unreachable: `<b>The cTrader FIX server could not be reached.</b> The credentials are configured, but the connection failed or timed out — the host on the FIX API page can change, so re-copy it if this persists. Use SYNC to retry.`,
+      error: `<b>The cTrader FIX request failed.</b> The credentials are configured, but the snapshot could not be built. Use SYNC to retry; if it persists, check the server logs.`,
     };
     async function loadCtrader() {
       let data;
@@ -1946,17 +1945,15 @@
       const orders = data.orders || [];
       const unrealTotal = positions.reduce((s, p) => s + (Number(p.unrealized_pl) || 0), 0);
 
-      $("ctrader-meta").textContent = `${a.is_live ? "LIVE" : "DEMO"} · ${esc(a.alias || "CTRADER")} · LOGIN ${a.id_masked || "••••"} · ${esc(a.currency || "USD")} · AS OF ${fmtTs(data.fetched_at)} UTC${_ctraderLive ? " · ● LIVE 10s" : ""}`;
+      $("ctrader-meta").textContent = `${a.is_live ? "LIVE" : "DEMO"} · FIX API · ${esc(a.alias || "CTRADER")} · LOGIN ${a.id_masked || "••••"} · AS OF ${fmtTs(data.fetched_at)} UTC${_ctraderLive ? " · ● LIVE 10s" : ""}`;
 
       const box = (label, val, cls = "") => `<div class="stat-box"><div class="sb-label">${label}</div><div class="sb-val ${cls}">${val}</div></div>`;
       statsEl.innerHTML =
-        box("Equity", fmtMoney(a.nav)) +
-        box("Balance", fmtMoney(a.balance)) +
-        box("Unrealized P&L", (a.unrealized_pl == null ? "—" : (a.unrealized_pl >= 0 ? "+" : "−") + "$" + fmtNum(Math.abs(a.unrealized_pl))), a.unrealized_pl == null ? "" : a.unrealized_pl >= 0 ? "up" : "down") +
-        box("Margin used", fmtMoney(a.margin_used)) +
-        box("Margin available", fmtMoney(a.margin_available)) +
-        box("Positions", `${positions.length} <span class="${unrealTotal >= 0 ? "up" : "down"}" style="font-size:12px;">${positions.length ? fmtMoney(unrealTotal) : ""}</span>`) +
-        box("Open risk at stops", a.open_risk_dollars == null ? "—" : fmtMoney(a.open_risk_dollars, 0), a.open_risk_dollars == null ? "" : "down");
+        box("Positions", `${positions.length}`) +
+        box("Unrealized P&L (live quotes)", (a.unrealized_pl == null ? "—" : (a.unrealized_pl >= 0 ? "+" : "−") + "$" + fmtNum(Math.abs(a.unrealized_pl))), a.unrealized_pl == null ? "" : a.unrealized_pl >= 0 ? "up" : "down") +
+        box("Open risk at stops", a.open_risk_dollars == null ? "—" : fmtMoney(a.open_risk_dollars, 0), a.open_risk_dollars == null ? "" : "down") +
+        box("Pending orders", `${orders.length}`) +
+        box("Balance / margin", "NOT EXPOSED BY FIX");
 
       bodyEl.innerHTML = "";
 
@@ -1979,12 +1976,11 @@
       $("ctrader-account").innerHTML =
         `<div class="kv"><span class="kv-k">Broker</span><span class="kv-v">${esc(a.alias || "—")}</span></div>` +
         `<div class="kv"><span class="kv-k">Login</span><span class="kv-v">${esc(a.login ?? "—")}</span></div>` +
-        `<div class="kv"><span class="kv-k">Currency</span><span class="kv-v">${esc(a.currency || "USD")}</span></div>` +
-        `<div class="kv"><span class="kv-k">Max leverage</span><span class="kv-v">${a.max_leverage == null ? "—" : "1:" + fmtNum(a.max_leverage, 0)}</span></div>` +
-        `<div class="kv"><span class="kv-k">Swap-free</span><span class="kv-v">${a.swap_free ? "YES" : "NO"}</span></div>` +
+        `<div class="kv"><span class="kv-k">Account currency (assumed)</span><span class="kv-v">${esc(a.currency || "USD")}</span></div>` +
         `<div class="kv"><span class="kv-k">Open positions</span><span class="kv-v">${a.open_position_count ?? "—"}</span></div>` +
         `<div class="kv"><span class="kv-k">Pending orders</span><span class="kv-v">${a.pending_order_count ?? "—"}</span></div>` +
-        `<div class="kv"><span class="kv-k">Environment</span><span class="kv-v">${a.is_live ? "LIVE" : "DEMO (VIRTUAL FUNDS)"}</span></div>`;
+        `<div class="kv"><span class="kv-k">Environment</span><span class="kv-v">${a.is_live ? "LIVE" : "DEMO (VIRTUAL FUNDS)"}</span></div>` +
+        `<div class="kv"><span class="kv-k">Data source</span><span class="kv-v">FIX API — balance, equity &amp; margin are not exposed by FIX (Spotware limitation); see the cTrader app for those</span></div>`;
 
       /* pending orders */
       $("ctrader-orders-meta").textContent = `${orders.length} PENDING`;
