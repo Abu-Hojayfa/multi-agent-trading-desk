@@ -63,9 +63,10 @@ SOH = "\x01"
 
 
 class _FixError(Exception):
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, detail: Optional[str] = None):
         super().__init__(reason)
         self.reason = reason  # auth_failed / unreachable / error
+        self.detail = detail  # e.g. the broker's logon-reject text (tag 58)
 
 
 def _env(name: str) -> Optional[str]:
@@ -179,8 +180,27 @@ class _FixSession:
             raise _FixError("unreachable") from exc
         self._buf = b""
         self._seq = 0
+        self._closed = False
 
     def close(self) -> None:
+        """Graceful session end: send a FIX Logout and briefly wait
+        for the server's Logout before closing the socket. Just
+        dropping the TCP connection leaves the session registered
+        server-side until it times out, and cServer then rejects
+        the next logon as a duplicate — the main cause of F4's
+        alternating available / unreachable."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._send("5", [])
+            self._sock.settimeout(0.8)
+            try:
+                self._sock.recv(4096)
+            except (socket.timeout, TimeoutError, OSError):
+                pass
+        except Exception:
+            pass
         try:
             self._sock.close()
         except Exception:
@@ -256,14 +276,15 @@ class _FixSession:
             if t == "A":
                 outcome["ok"] = True
                 return True
-            if t == "5":  # Logout = logon rejected
+            if t == "5":  # Logout = logon rejected; tag 58 says why
                 outcome["ok"] = False
+                outcome["detail"] = first(msg, "58")
                 return True
             return False
 
         self._collect(10.0, on_msg)
         if not outcome.get("ok"):
-            raise _FixError("auth_failed")
+            raise _FixError("auth_failed", detail=outcome.get("detail"))
 
     # -- QUOTE session -------------------------------------------------
 
@@ -629,6 +650,8 @@ def fetch_snapshot(
         return base
     except _FixError as exc:
         base["reason"] = exc.reason
+        if exc.detail:
+            base["detail"] = exc.detail
         return base
     except Exception:
         base["reason"] = "error"
@@ -674,5 +697,7 @@ def get_snapshot(force: bool = False) -> Dict[str, Any]:
             stale = dict(_last_good)
             stale["stale"] = True
             stale["reason"] = data.get("reason")
+            if data.get("detail"):
+                stale["detail"] = data["detail"]
             return stale
         return data
