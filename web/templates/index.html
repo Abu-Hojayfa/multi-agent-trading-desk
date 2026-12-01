@@ -323,6 +323,7 @@
     /* ---------- Tables ---------- */
     .table-wrap { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; }
+    table.tight thead th, table.tight tbody td { padding-left: 7px; padding-right: 7px; }
     thead th {
       font-family: var(--mono);
       font-size: 10px;
@@ -821,6 +822,25 @@
       <div id="alpaca-body"><div class="empty">LOADING ALPACA ACCOUNT…</div></div>
     </section>
 
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Open Positions</h2>
+        <span id="alpaca-pos-meta" class="panel-meta">—</span>
+      </div>
+      <div class="table-wrap">
+        <table class="tight">
+          <thead><tr>
+            <th>Symbol</th><th>Side</th>
+            <th class="num">Qty</th><th class="num">Avg Entry</th><th class="num">Price</th>
+            <th class="num">Mkt Value</th>
+            <th class="num">Unreal. $</th><th class="num">Unreal. %</th><th class="num">Today %</th>
+            <th class="num">Stop / TP</th><th class="num">Risk $ / %</th>
+          </tr></thead>
+          <tbody id="alpaca-positions"><tr><td colspan="11" class="empty">—</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
     <div class="alpaca-cols">
       <div class="col">
         <section class="panel">
@@ -831,24 +851,6 @@
           <div id="alpaca-equity"><div class="empty">—</div></div>
         </section>
 
-        <section class="panel">
-          <div class="panel-head">
-            <h2 class="panel-title">Open Positions</h2>
-            <span id="alpaca-pos-meta" class="panel-meta">—</span>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr>
-                <th>Symbol</th><th>Side</th>
-                <th class="num">Qty</th><th class="num">Avg Entry</th><th class="num">Price</th>
-                <th class="num">Mkt Value</th><th class="num">Cost Basis</th>
-                <th class="num">Unreal. $</th><th class="num">Unreal. %</th><th class="num">Today %</th>
-                <th class="num">Stop / TP</th><th class="num">Risk $ / %</th>
-              </tr></thead>
-              <tbody id="alpaca-positions"><tr><td colspan="12" class="empty">—</td></tr></tbody>
-            </table>
-          </div>
-        </section>
       </div>
 
       <div class="col">
@@ -1725,7 +1727,7 @@
         statsEl.innerHTML = "";
         bodyEl.innerHTML = `<div class="panel-body dim" style="line-height:1.7;max-width:900px;">${ALPACA_REASONS[data.reason] || ALPACA_REASONS.error}</div>`;
         $("alpaca-equity").innerHTML = `<div class="empty">—</div>`;
-        $("alpaca-positions").innerHTML = `<tr><td colspan="12" class="empty">—</td></tr>`;
+        $("alpaca-positions").innerHTML = `<tr><td colspan="11" class="empty">—</td></tr>`;
         $("alpaca-account").innerHTML = `<div class="empty">—</div>`;
         $("alpaca-clock").innerHTML = `<div class="empty">—</div>`;
         $("alpaca-fills").innerHTML = `<div class="empty">—</div>`;
@@ -1770,14 +1772,13 @@
           <td class="num">${fmtPrice(p.avg_entry_price, p.symbol)}</td>
           <td class="num">${fmtPrice(p.current_price, p.symbol)}</td>
           <td class="num">${fmtMoney(p.market_value)}</td>
-          <td class="num">${fmtMoney(p.cost_basis)}</td>
           <td class="num ${Number(p.unrealized_pl) >= 0 ? "up" : "down"}">${fmtMoney(p.unrealized_pl)}</td>
           <td class="num ${Number(p.unrealized_pl_pct) >= 0 ? "up" : "down"}">${fmtSignedPct(p.unrealized_pl_pct)}</td>
           <td class="num ${Number(p.change_today_pct) >= 0 ? "up" : "down"}">${fmtSignedPct(p.change_today_pct)}</td>
           <td class="num">${p.stop_price == null ? "—" : fmtPrice(p.stop_price, p.symbol) + (p.stop_active === false ? `<div style="color:var(--down);font-size:9.5px;font-weight:700;letter-spacing:.05em;">STOP NOT LIVE</div>` : "")}${p.take_profit_price == null ? "" : `<div style="color:${p.tp_active === false ? "var(--amber)" : "var(--up)"};font-size:10.5px;">TP ${fmtPrice(p.take_profit_price, p.symbol)}${p.tp_active === false ? " · NOT LIVE" : ""}</div>`}</td>
           <td class="num ${p.risk_dollars == null ? "" : "down"}">${p.risk_dollars == null ? "—" : fmtMoney(p.risk_dollars, 0) + ` <span style="font-size:10.5px;">${fmtNum(p.risk_pct, 2)}%</span>`}</td>
         </tr>`).join("")
-        : `<tr><td colspan="12" class="empty">NO OPEN POSITIONS — DESK STAGES BRACKETS FOR 09:25 ET; FILLS WILL APPEAR HERE</td></tr>`;
+        : `<tr><td colspan="11" class="empty">NO OPEN POSITIONS — DESK STAGES BRACKETS FOR 09:25 ET; FILLS WILL APPEAR HERE</td></tr>`;
 
       /* account detail */
       const flag = (label, on, badWhenTrue = true) => `<div class="kv"><span class="kv-k">${label}</span><span class="kv-v ${on ? (badWhenTrue ? "down" : "up") : ""}">${on ? "YES" : "NO"}</span></div>`;
