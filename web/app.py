@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from config.settings import get_config
 from web.alpaca_service import get_snapshot as get_alpaca_snapshot
+from web.ctrader_service import build_auth_url, exchange_code, list_accounts
 from web.ctrader_service import get_snapshot as get_ctrader_snapshot
 from web.ledger import (
     init_db,
@@ -133,10 +134,68 @@ def ctrader(force: bool = Query(default=False)) -> Dict[str, Any]:
     cTrader demo-account snapshot: account, open positions with
     their live stop / take-profit, and pending orders for the real
     spot instruments (XAUUSD, EURUSD, ...). Returns
-    {"available": false, "reason": ...} when the FIX credentials
-    are not configured or the broker errors.
+    {"available": false, "reason": ...} when the Open API app is
+    not configured/authorized or the broker errors.
     """
     return get_ctrader_snapshot(force=force)
+
+
+@app.get("/ctrader/connect")
+def ctrader_connect():
+    """Start the one-time cTrader OAuth approval: redirect the
+    account holder to Spotware's granting-access page."""
+    from fastapi.responses import RedirectResponse
+
+    url = build_auth_url()
+    if not url:
+        return HTMLResponse(
+            "<h1>cTrader app not configured</h1><p>Add CTRADER_CLIENT_ID and "
+            "CTRADER_CLIENT_SECRET to the server environment first.</p>",
+            status_code=503,
+        )
+    return RedirectResponse(url, status_code=307)
+
+
+@app.get("/ctrader/callback", response_class=HTMLResponse)
+def ctrader_callback(code: Optional[str] = Query(default=None), error: Optional[str] = Query(default=None)) -> HTMLResponse:
+    """OAuth landing page: exchange the authorization code, persist
+    the (rotating) refresh token server-side, and tell the account
+    holder exactly what, if anything, is left to do."""
+    import html as _html
+
+    def page(body: str, status: int = 200) -> HTMLResponse:
+        return HTMLResponse(
+            "<!doctype html><html><head><meta charset='utf-8'>"
+            "<title>MATD · cTrader connect</title>"
+            "<style>body{background:#0a0c0e;color:#d7dce2;font-family:monospace;"
+            "max-width:760px;margin:40px auto;padding:0 16px;line-height:1.7}"
+            "code{background:#14181c;padding:2px 6px}b{color:#f5b93f}</style>"
+            f"</head><body>{body}</body></html>",
+            status_code=status,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    if error:
+        return page(f"<h1>Authorization declined</h1><p>Spotware returned: <code>{_html.escape(error)}</code>. Nothing was connected. You can retry from the F4 tab.</p>", status=400)
+    if not code:
+        return page("<h1>No authorization code</h1><p>This page only works as the landing page of the cTrader approval flow. Start from <b>/ctrader/connect</b>.</p>", status=400)
+    try:
+        result = exchange_code(code)
+    except Exception:
+        return page("<h1>Token exchange failed</h1><p>The authorization code could not be exchanged. Codes expire after one minute — restart the flow from <b>/ctrader/connect</b> and approve promptly.</p>", status=502)
+    accounts_html = ""
+    try:
+        accounts = list_accounts(result["access_token"])
+        rows = "".join(
+            f"<li>Login <b>{_html.escape(str(a['login']))}</b> · {'LIVE' if a['is_live'] else 'DEMO'} · account id <code>{a['ctid']}</code></li>"
+            for a in accounts
+        )
+        accounts_html = f"<p>Accounts now visible to the desk:</p><ul>{rows}</ul>"
+    except Exception:
+        accounts_html = "<p>(Could not list accounts just now — the F4 tab will show the account once it loads.)</p>"
+    if result.get("refresh_saved"):
+        return page(f"<h1>cTrader connected</h1><p>The refresh token is stored server-side and rotates automatically. {accounts_html}</p><p>Open the <b>F4 · CTRADER</b> tab on the dashboard — it should now be live.</p>")
+    return page(f"<h1>Connected, but the token could not be saved</h1><p>The authorization worked, but MongoDB is not reachable from this server, so the rotating refresh token could not be persisted. Check MONGODB_URI on the server, then re-approve from <b>/ctrader/connect</b>.</p>{accounts_html}", status=502)
 
 
 @app.get("/api/validation")

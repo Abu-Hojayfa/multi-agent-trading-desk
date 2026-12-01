@@ -1,8 +1,8 @@
-"""Tests for the cTrader FIX snapshot service (F4) and its endpoint.
+"""Tests for the cTrader demo snapshot service (F4), the OAuth
+connect/callback routes, and the /api/ctrader endpoint.
 
-Sessions are stubbed at the message level with parsed FIX field
-lists — no network, no credentials. The wire codec is round-trip
-tested separately.
+The protobuf session is stubbed with canned messages built from the
+vendored Spotware stubs — no network, no credentials.
 """
 
 from __future__ import annotations
@@ -11,121 +11,134 @@ import pytest
 from fastapi.testclient import TestClient
 
 from web import ctrader_service
-from web.ctrader_service import SOH, build_message, extract_messages, first
+from web.ctrader_proto import OpenApiMessages_pb2 as oa
+from web.ctrader_proto import OpenApiModelMessages_pb2 as oam
+
+CTID = 999
+LOGIN = 12345678
 
 
-# ---------------------------------------------------------------------------
-# Wire codec
-# ---------------------------------------------------------------------------
+class FakeSession:
+    def __init__(self):
+        self.closed = False
 
-def test_build_message_has_valid_length_and_checksum():
-    raw = build_message("A", [(98, "0"), (108, "30"), (141, "Y")], 1, "demo.icmarkets.1104926", "cServer", "TRADE")
-    text = raw.decode("ascii")
-    assert text.startswith(f"8=FIX.4.4{SOH}9=")
-    body_len = int(text.split(SOH)[1].split("=")[1])
-    # 9= counts everything after the 9= field's SOH up to (excluding) 10=.
-    after_len = text.split(SOH, 2)[2]
-    assert body_len == len(after_len.encode("ascii")) - 7  # minus "10=xxx<SOH>"
-    checksum = int(text.rstrip(SOH).rsplit("10=", 1)[1])
-    assert checksum == sum(raw[: raw.rfind(b"10=")]) % 256
+    def call(self, req):
+        name = type(req).__name__
+        if name == "ProtoOATraderReq":
+            trader = oam.ProtoOATrader(
+                ctidTraderAccountId=CTID,
+                balance=10000000,  # $100,000.00 at moneyDigits=2
+                moneyDigits=2,
+                depositAssetId=1,
+                brokerName="IC Markets",
+                traderLogin=LOGIN,
+                maxLeverage=50000,  # 1:500 (cents)
+                swapFree=False,
+            )
+            return oa.ProtoOATraderRes(trader=trader)
+        if name == "ProtoOAAssetListReq":
+            return oa.ProtoOAAssetListRes(
+                asset=[oam.ProtoOAAsset(assetId=1, name="USD", displayName="USD", digits=2)]
+            )
+        if name == "ProtoOAReconcileReq":
+            pos = oam.ProtoOAPosition(
+                positionId=111,
+                price=2600.0,
+                stopLoss=2590.0,
+                takeProfit=2620.0,
+                usedMargin=52000,  # $520.00
+                moneyDigits=2,
+                tradeData=oam.ProtoOATradeData(
+                    symbolId=41, volume=10000, tradeSide=oam.ProtoOATradeSide.BUY
+                ),
+            )
+            order = oam.ProtoOAOrder(
+                orderId=222,
+                orderType=oam.ProtoOAOrderType.LIMIT,
+                orderStatus=oam.ProtoOAOrderStatus.ORDER_STATUS_ACCEPTED,
+                limitPrice=1.085,
+                stopLoss=1.09,
+                takeProfit=1.075,
+                utcLastUpdateTimestamp=1764547200000,
+                tradeData=oam.ProtoOATradeData(
+                    symbolId=1, volume=500000, tradeSide=oam.ProtoOATradeSide.SELL
+                ),
+            )
+            return oa.ProtoOAReconcileRes(position=[pos], order=[order])
+        if name == "ProtoOASymbolsListReq":
+            return oa.ProtoOASymbolsListRes(
+                symbol=[
+                    oam.ProtoOALightSymbol(symbolId=41, symbolName="XAUUSD"),
+                    oam.ProtoOALightSymbol(symbolId=1, symbolName="EURUSD"),
+                ]
+            )
+        if name == "ProtoOASymbolByIdReq":
+            sid = req.symbolId[0]
+            return oa.ProtoOASymbolByIdRes(
+                symbol=[oam.ProtoOASymbol(symbolId=sid, digits=2 if sid == 41 else 5)]
+            )
+        if name == "ProtoOAGetPositionUnrealizedPnLReq":
+            return oa.ProtoOAGetPositionUnrealizedPnLRes(
+                moneyDigits=2,
+                positionUnrealizedPnL=[
+                    oam.ProtoOAPositionUnrealizedPnL(
+                        positionId=111, grossUnrealizedPnL=25000, netUnrealizedPnL=25000
+                    )
+                ],
+            )
+        raise AssertionError(f"unexpected request {name}")
 
-
-def test_extract_messages_round_trip_and_partial_buffer():
-    m1 = build_message("AN", [(710, "req1")], 2, "demo.icmarkets.1104926", "cServer", "TRADE")
-    m2 = build_message("AF", [(584, "req2"), (585, "7")], 3, "demo.icmarkets.1104926", "cServer", "TRADE")
-    msgs, rest = extract_messages(m1 + m2[:10])
-    assert len(msgs) == 1
-    assert first(msgs[0], "35") == "AN"
-    assert first(msgs[0], "710") == "req1"
-    msgs2, _ = extract_messages(rest + m2[10:])
-    assert len(msgs2) == 1
-    assert first(msgs2[0], "584") == "req2"
-
-
-# ---------------------------------------------------------------------------
-# Snapshot assembly
-# ---------------------------------------------------------------------------
-
-POSITION_AP = [
-    ("35", "AP"), ("55", "41"), ("710", "r1"), ("721", "101"), ("727", "1"),
-    ("728", "0"), ("730", "2600.0"), ("702", "1"), ("704", "100"), ("705", "0"),
-    ("1002", "2590.0"), ("1000", "2620.0"),
-]
-
-ORDER_PENDING = [
-    ("35", "8"), ("37", "635"), ("39", "0"), ("40", "2"), ("44", "1.085"),
-    ("54", "2"), ("55", "1"), ("38", "5000"), ("151", "5000"), ("59", "1"),
-    ("60", "20261201-07:20:44.582"), ("1002", "1.09"), ("1000", "1.075"), ("584", "m1"),
-]
-
-ORDER_FILLED = [
-    ("35", "8"), ("37", "636"), ("39", "2"), ("40", "1"), ("54", "1"),
-    ("55", "1"), ("38", "1000"), ("584", "m1"),
-]
-
-
-class FakeTradeSession:
-    def positions(self):
-        return [POSITION_AP]
-
-    def orders(self):
-        return [ORDER_PENDING, ORDER_FILLED]
+    def get_spots(self, ctid, symbol_ids):
+        # Raw ints scaled by symbol digits: XAUUSD 2650.00/2650.35, EURUSD 1.08490/1.08510.
+        return {41: (265000, 265035), 1: (108490, 108510)}
 
     def close(self):
-        pass
+        self.closed = True
 
 
-class FakeQuoteSession:
-    def security_list(self):
-        return {41: ("XAUUSD", 2), 1: ("EURUSD", 5)}
-
-    def quotes(self, symbol_ids):
-        return {41: (2650.0, 2650.35), 1: (1.0849, 1.0851)}
-
-    def close(self):
-        pass
+def _factory(token):
+    chosen = oam.ProtoOACtidTraderAccount(ctidTraderAccountId=CTID, isLive=False, traderLogin=LOGIN)
+    return FakeSession(), chosen, [chosen]
 
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
-    monkeypatch.setenv("CTRADER_FIX_HOST", "fix.example.com")
-    monkeypatch.setenv("CTRADER_FIX_SENDER_COMP_ID", "demo.icmarkets.1104926")
-    monkeypatch.setenv("CTRADER_FIX_PASSWORD", "12345678")
-    monkeypatch.delenv("CTRADER_FIX_USERNAME", raising=False)
+    monkeypatch.setenv("CTRADER_CLIENT_ID", "12345")
+    monkeypatch.setenv("CTRADER_CLIENT_SECRET", "test-secret")
+    monkeypatch.delenv("CTRADER_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("CTRADER_ACCOUNT_ID", raising=False)
 
 
 def test_snapshot_builds_positions_orders_and_risk():
-    snap = ctrader_service.fetch_snapshot(
-        trade_factory=FakeTradeSession, quote_factory=FakeQuoteSession
-    )
+    snap = ctrader_service.fetch_snapshot(session_factory=_factory, access_token="tok")
     assert snap["available"] is True
     assert snap["practice"] is True
 
     acct = snap["account"]
-    assert acct["alias"] == "icmarkets"
-    assert acct["login"] == "1104926"
+    assert acct["balance"] == 100000.0
+    assert acct["unrealized_pl"] == 250.0
+    assert acct["nav"] == 100250.0
+    assert acct["margin_used"] == 520.0
+    assert acct["margin_available"] == 100250.0 - 520.0
+    assert acct["currency"] == "USD"
+    assert acct["alias"] == "IC Markets"
+    assert acct["max_leverage"] == 500.0
     assert acct["is_live"] is False
-    # FIX cannot report balance/equity/margin — must stay None.
-    assert acct["balance"] is None
-    assert acct["nav"] is None
-    assert acct["margin_used"] is None
-    # (2650 - 2600) x 100 units, computed from the live quote.
-    assert acct["unrealized_pl"] == 5000.0
-    # 100 units x $10 to the stop.
+    # 100 units x $10 to the stop = $1,000 open risk.
     assert acct["open_risk_dollars"] == 1000.0
 
     (pos,) = snap["positions"]
     assert pos["symbol"] == "XAUUSD"
     assert pos["side"] == "LONG"
-    assert pos["units"] == 100.0  # FIX quantities are raw units
+    assert pos["units"] == 100.0  # volume 10000 is in cents of a unit
     assert pos["avg_price"] == 2600.0
-    assert pos["current_price"] == 2650.0
+    assert pos["current_price"] == 2650.0  # bid, scaled by 2 digits
     assert pos["stop_price"] == 2590.0
     assert pos["take_profit_price"] == 2620.0
     assert pos["risk_dollars"] == 1000.0
-    assert pos["unrealized_pl"] == 5000.0
+    assert pos["unrealized_pl"] == 250.0
 
-    (order,) = snap["orders"]  # the filled order is filtered out
+    (order,) = snap["orders"]
     assert order["symbol"] == "EURUSD"
     assert order["side"] == "SELL"
     assert order["type"] == "LIMIT"
@@ -133,26 +146,60 @@ def test_snapshot_builds_positions_orders_and_risk():
     assert order["price"] == 1.085
     assert order["stop_loss_price"] == 1.09
     assert order["take_profit_price"] == 1.075
-    assert order["time_in_force"] == "GTC"
-    assert order["state"] == "NEW"
+    assert order["state"] == "ACCEPTED"
 
 
 def test_not_configured(monkeypatch):
-    monkeypatch.delenv("CTRADER_FIX_HOST")
-    monkeypatch.delenv("CTRADER_FIX_SENDER_COMP_ID")
-    monkeypatch.delenv("CTRADER_FIX_PASSWORD")
-    snap = ctrader_service.fetch_snapshot()
+    monkeypatch.delenv("CTRADER_CLIENT_ID")
+    monkeypatch.delenv("CTRADER_CLIENT_SECRET")
+    snap = ctrader_service.fetch_snapshot(session_factory=_factory, access_token="tok")
     assert snap["available"] is False
     assert snap["reason"] == "not_configured"
 
 
-def test_logon_rejection_maps_to_auth_failed():
-    def bad_factory():
-        raise ctrader_service._FixError("auth_failed")
-
-    snap = ctrader_service.fetch_snapshot(trade_factory=bad_factory)
+def test_not_authorized(monkeypatch):
+    monkeypatch.setattr(ctrader_service, "_load_refresh_token", lambda: None)
+    snap = ctrader_service.fetch_snapshot()
     assert snap["available"] is False
-    assert snap["reason"] == "auth_failed"
+    assert snap["reason"] == "not_authorized"
+
+
+def test_auth_url(monkeypatch):
+    monkeypatch.delenv("CTRADER_REDIRECT_URI", raising=False)
+    url = ctrader_service.build_auth_url()
+    assert url is not None
+    assert "client_id=12345" in url
+    assert "scope=trading" in url
+    assert "matd.up.railway.app%2Fctrader%2Fcallback" in url
+
+
+def test_token_refresh_rotates_and_persists(monkeypatch):
+    saved = {}
+    monkeypatch.setattr(ctrader_service, "_load_refresh_token", lambda: "old-refresh")
+    monkeypatch.setattr(
+        ctrader_service,
+        "_save_refresh_token",
+        lambda t: saved.setdefault("token", t) or True,
+    )
+    monkeypatch.setattr(
+        ctrader_service,
+        "_token_request",
+        lambda params: {"accessToken": "new-access", "refreshToken": "new-refresh", "expiresIn": 2628000},
+    )
+    ctrader_service._token_cache["access"] = None
+    assert ctrader_service.get_access_token(force=True) == "new-access"
+    assert saved["token"] == "new-refresh"
+
+
+def test_exchange_code_persists_refresh(monkeypatch):
+    monkeypatch.setattr(
+        ctrader_service,
+        "_token_request",
+        lambda params: {"accessToken": "acc", "refreshToken": "ref", "expiresIn": 100},
+    )
+    monkeypatch.setattr(ctrader_service, "_save_refresh_token", lambda t: True)
+    out = ctrader_service.exchange_code("the-code")
+    assert out == {"access_token": "acc", "refresh_saved": True}
 
 
 def test_get_snapshot_serves_last_good_on_failure(monkeypatch):
@@ -172,18 +219,16 @@ def test_get_snapshot_serves_last_good_on_failure(monkeypatch):
     first_hit = ctrader_service.get_snapshot(force=True)
     assert first_hit["available"] is True
 
-    # Cache expired -> refetch fails twice (initial + one retry) ->
-    # the last good snapshot is served, marked stale, never blanked.
     ctrader_service._cache.update({"at": 0.0, "data": None})
     second = ctrader_service.get_snapshot(force=True)
     assert second["available"] is True
     assert second["stale"] is True
     assert second["reason"] == "unreachable"
     assert second["fetched_at"] == "t0"
-    assert calls["n"] == 3  # 1 success + 2 failed attempts
+    assert calls["n"] == 3  # 1 success + 2 failed attempts (initial + retry)
 
 
-def test_endpoint_and_page(monkeypatch):
+def test_endpoint_page_and_connect(monkeypatch):
     import web.app as app_module
 
     monkeypatch.setattr(
@@ -191,7 +236,7 @@ def test_endpoint_and_page(monkeypatch):
         "get_ctrader_snapshot",
         lambda force=False: {"available": True, "practice": True, "account": {}, "positions": [], "orders": []},
     )
-    client = TestClient(app_module.app)
+    client = TestClient(app_module.app, follow_redirects=False)
     resp = client.get("/api/ctrader")
     assert resp.status_code == 200
     assert resp.json()["available"] is True
@@ -201,6 +246,31 @@ def test_endpoint_and_page(monkeypatch):
     assert 'id="view-ctrader"' in page.text
     assert "CTRADER DEMO" in page.text
 
-    # The old OAuth routes are gone with the Open API build.
-    assert client.get("/ctrader/connect").status_code == 404
-    assert client.get("/api/oanda").status_code == 404
+    monkeypatch.setattr(app_module, "build_auth_url", lambda: None)
+    assert client.get("/ctrader/connect").status_code == 503
+    monkeypatch.setattr(app_module, "build_auth_url", lambda: "https://id.ctrader.com/example")
+    redir = client.get("/ctrader/connect")
+    assert redir.status_code == 307
+    assert redir.headers["location"] == "https://id.ctrader.com/example"
+
+
+def test_callback_success_and_error(monkeypatch):
+    import web.app as app_module
+
+    monkeypatch.setattr(
+        app_module, "exchange_code", lambda code: {"access_token": "tok", "refresh_saved": True}
+    )
+    monkeypatch.setattr(
+        app_module,
+        "list_accounts",
+        lambda token: [{"ctid": CTID, "login": LOGIN, "is_live": False}],
+    )
+    client = TestClient(app_module.app)
+    ok = client.get("/ctrader/callback", params={"code": "abc"})
+    assert ok.status_code == 200
+    assert "cTrader connected" in ok.text
+    assert str(LOGIN) in ok.text
+
+    denied = client.get("/ctrader/callback", params={"error": "access_denied"})
+    assert denied.status_code == 400
+    assert "Authorization declined" in denied.text
