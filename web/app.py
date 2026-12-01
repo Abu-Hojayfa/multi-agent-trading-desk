@@ -16,7 +16,12 @@ from fastapi.staticfiles import StaticFiles
 
 from config.settings import get_config
 from web.alpaca_service import get_snapshot as get_alpaca_snapshot
-from web.oanda_service import get_snapshot as get_oanda_snapshot
+from web.ctrader_service import (
+    build_auth_url,
+    exchange_code,
+    get_snapshot as get_ctrader_snapshot,
+    list_accounts,
+)
 from web.ledger import (
     init_db,
     list_predictions,
@@ -59,7 +64,7 @@ def favicon() -> Response:
 @app.get("/", response_class=HTMLResponse)
 @app.get("/history", response_class=HTMLResponse)
 @app.get("/alpaca", response_class=HTMLResponse)
-@app.get("/oanda", response_class=HTMLResponse)
+@app.get("/ctrader", response_class=HTMLResponse)
 def index() -> HTMLResponse:
     html_path = TEMPLATES_DIR / "index.html"
     return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
@@ -127,16 +132,76 @@ def alpaca(force: bool = Query(default=False)) -> Dict[str, Any]:
     return get_alpaca_snapshot(force=force)
 
 
-@app.get("/api/oanda")
-def oanda(force: bool = Query(default=False)) -> Dict[str, Any]:
+@app.get("/api/ctrader")
+def ctrader(force: bool = Query(default=False)) -> Dict[str, Any]:
     """
-    OANDA practice-account snapshot: account, open positions with
-    their live stop / take-profit orders, and pending orders for the
-    real spot instruments (XAU_USD, EUR_USD, ...). Returns
-    {"available": false, "reason": ...} when the token/account are
-    not configured or the broker errors.
+    cTrader demo-account snapshot: account, open positions with
+    their live stop / take-profit, and pending orders for the real
+    spot instruments (XAUUSD, EURUSD, ...). Returns
+    {"available": false, "reason": ...} when the Open API app is
+    not configured/authorized or the broker errors.
     """
-    return get_oanda_snapshot(force=force)
+    return get_ctrader_snapshot(force=force)
+
+
+@app.get("/ctrader/connect")
+def ctrader_connect():
+    """Start the one-time cTrader OAuth approval: redirect the
+    account holder to Spotware's granting-access page."""
+    from fastapi.responses import RedirectResponse
+
+    url = build_auth_url()
+    if not url:
+        return HTMLResponse(
+            "<h1>cTrader app not configured</h1><p>Add CTRADER_CLIENT_ID and "
+            "CTRADER_CLIENT_SECRET to the server environment first.</p>",
+            status_code=503,
+        )
+    return RedirectResponse(url, status_code=307)
+
+
+@app.get("/ctrader/callback", response_class=HTMLResponse)
+def ctrader_callback(code: Optional[str] = Query(default=None), error: Optional[str] = Query(default=None)) -> HTMLResponse:
+    """OAuth landing page: exchange the authorization code, persist
+    the (rotating) refresh token server-side, and tell the account
+    holder exactly what, if anything, is left to do."""
+    import html as _html
+
+    def page(body: str, status: int = 200) -> HTMLResponse:
+        return HTMLResponse(
+            "<!doctype html><html><head><meta charset='utf-8'>"
+            "<title>MATD · cTrader connect</title>"
+            "<style>body{background:#0a0c0e;color:#d7dce2;font-family:monospace;"
+            "max-width:760px;margin:40px auto;padding:0 16px;line-height:1.7}"
+            "code{background:#14181c;padding:2px 6px}b{color:#f5b93f}</style>"
+            f"</head><body>{body}</body></html>",
+            status_code=status,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    if error:
+        return page(f"<h1>Authorization declined</h1><p>Spotware returned: <code>{_html.escape(error)}</code>. Nothing was connected. You can retry from the F4 tab.</p>", status=400)
+    if not code:
+        return page("<h1>No authorization code</h1><p>This page only works as the landing page of the cTrader approval flow. Start from <b>/ctrader/connect</b>.</p>", status=400)
+    try:
+        result = exchange_code(code)
+    except Exception:
+        return page("<h1>Token exchange failed</h1><p>The authorization code could not be exchanged. Codes expire after one minute — restart the flow from <b>/ctrader/connect</b> and approve promptly.</p>", status=502)
+    accounts_html = ""
+    try:
+        accounts = list_accounts(result["access_token"])
+        rows = "".join(
+            f"<li>Login <b>{_html.escape(str(a['login']))}</b> · {'LIVE' if a['is_live'] else 'DEMO'} · account id <code>{a['ctid']}</code></li>"
+            for a in accounts
+        )
+        accounts_html = f"<p>Accounts now visible to the desk:</p><ul>{rows}</ul>"
+    except Exception:
+        accounts_html = "<p>(Could not list accounts just now — the F4 tab will show the account once it loads.)</p>"
+    if result.get("refresh_saved"):
+        tail = "<p><b>Done.</b> The refresh token is stored on the server and rotates automatically. Open the dashboard's <b>F4 · CTRADER DEMO</b> tab — it should be live. If you have more than one demo account and F4 picked the wrong one, add <code>CTRADER_ACCOUNT_ID</code> with the account id above to the server variables.</p>"
+    else:
+        tail = "<p><b>Almost done — one manual step.</b> The token could not be stored automatically, so add the refresh token from the token response to the server variable <code>CTRADER_REFRESH_TOKEN</code> and redeploy. Note it rotates on every refresh, so storing it in the database (MongoDB) is strongly preferred.</p>"
+    return page(f"<h1>cTrader connected</h1>{accounts_html}{tail}")
 
 
 @app.get("/api/validation")

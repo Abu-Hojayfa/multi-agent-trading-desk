@@ -1,0 +1,611 @@
+"""
+cTrader demo-account snapshot service for the web dashboard (F4).
+
+Read-only companion to the Alpaca view: shows the desk's cTrader
+*demo* account (e.g. IC Markets) — an account that trades the real
+spot instruments the strategy was backtested on (XAUUSD, EURUSD,
+GBPUSD, USDJPY) instead of ETF proxies. cTrader demo accounts and
+Open API access are free.
+
+Protocol notes (Spotware Open API):
+- Data flows over TLS protobuf sockets (demo.ctraderapi.com:5035),
+  framed as length-prefixed ProtoMessage envelopes. The generated
+  message stubs are vendored under web/ctrader_proto/ from
+  Spotware's official OpenApiPy project.
+- Auth is OAuth 2.0: the account holder creates an Open API app,
+  approves it once via /ctrader/connect, and the resulting refresh
+  token is stored server-side. Access tokens live ~30 days.
+- IMPORTANT: every token refresh ROTATES the refresh token (the old
+  one is invalidated), so the current refresh token is persisted to
+  the desk's MongoDB (collection "ctrader_auth"); the
+  CTRADER_REFRESH_TOKEN env var is only the initial seed.
+
+Design rules (same as the other broker services):
+- Credentials come only from env (CTRADER_CLIENT_ID /
+  CTRADER_CLIENT_SECRET / CTRADER_REFRESH_TOKEN or
+  CTRADER_ACCESS_TOKEN / CTRADER_ACCOUNT_ID / CTRADER_ENVIRONMENT).
+  Nothing is logged; no secret ever leaves this module.
+- Unconfigured / unauthorized states are reported honestly as
+  {"available": False, "reason": ...}; no fake data, ever.
+- Nothing polls cTrader server-side; refreshes are driven by open
+  dashboard pages only, with a short cache (small hosting plan).
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import ssl
+import struct
+import time
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlencode
+
+import requests
+
+from web.ctrader_proto import OpenApiCommonMessages_pb2 as _common
+from web.ctrader_proto import OpenApiCommonModelMessages_pb2 as _common_model
+from web.ctrader_proto import OpenApiMessages_pb2 as _oa
+from web.ctrader_proto import OpenApiModelMessages_pb2 as _oam
+
+CORE_TTL_SECONDS = 10.0
+
+TOKEN_URL = "https://openapi.ctrader.com/apps/token"
+AUTH_URL = "https://id.ctrader.com/my/settings/openapi/grantingaccess/"
+DEFAULT_REDIRECT_URI = "https://matd.up.railway.app/ctrader/callback"
+_HOSTS = {"demo": ("demo.ctraderapi.com", 5035), "live": ("live.ctraderapi.com", 5035)}
+
+_cache: Dict[str, Any] = {"at": 0.0, "data": None}
+_token_cache: Dict[str, Any] = {"access": None, "expires_at": 0.0}
+
+
+class _CTraderError(Exception):
+    def __init__(self, reason: str, code: Optional[str] = None):
+        super().__init__(reason)
+        self.reason = reason  # auth_failed / unreachable / error
+        self.code = code
+
+
+# ---------------------------------------------------------------------------
+# Config + token handling
+# ---------------------------------------------------------------------------
+
+def _env(name: str) -> Optional[str]:
+    v = os.environ.get(name)
+    return v.strip() if v and v.strip() else None
+
+
+def _config() -> Dict[str, Optional[str]]:
+    return {
+        "client_id": _env("CTRADER_CLIENT_ID"),
+        "client_secret": _env("CTRADER_CLIENT_SECRET"),
+        "account_id": _env("CTRADER_ACCOUNT_ID"),
+        "environment": (_env("CTRADER_ENVIRONMENT") or "demo").lower(),
+    }
+
+
+def redirect_uri() -> str:
+    return _env("CTRADER_REDIRECT_URI") or DEFAULT_REDIRECT_URI
+
+
+def build_auth_url() -> Optional[str]:
+    """The Spotware granting-access URL Abu approves once, or None
+    when the app credentials are not configured on the server."""
+    cfg = _config()
+    if not cfg["client_id"]:
+        return None
+    params = {
+        "client_id": cfg["client_id"],
+        "redirect_uri": redirect_uri(),
+        "scope": "trading",
+        "product": "web",
+    }
+    return f"{AUTH_URL}?{urlencode(params)}"
+
+
+def _mongo_collection():
+    """The desk's MongoDB, or None when unavailable. Used only to
+    persist the rotated cTrader refresh token."""
+    uri = _env("MONGODB_URI") or _env("MONGO_URL")
+    if not uri:
+        return None
+    try:
+        from pymongo import MongoClient
+
+        client = MongoClient(uri, serverSelectionTimeoutMS=5000)
+        db_name = _env("MONGODB_DB")
+        db = client.get_database(db_name) if db_name else client.get_default_database()
+        return db["ctrader_auth"]
+    except Exception:
+        return None
+
+
+def _load_refresh_token() -> Optional[str]:
+    coll = _mongo_collection()
+    if coll is not None:
+        try:
+            doc = coll.find_one({"_id": "refresh_token"})
+            if doc and doc.get("token"):
+                return str(doc["token"])
+        except Exception:
+            pass
+    return _env("CTRADER_REFRESH_TOKEN")
+
+
+def _save_refresh_token(token: str) -> bool:
+    coll = _mongo_collection()
+    if coll is None:
+        return False
+    try:
+        coll.update_one(
+            {"_id": "refresh_token"},
+            {"$set": {"token": token, "updated_at": datetime.now(timezone.utc)}},
+            upsert=True,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _token_request(params: Dict[str, str]) -> Dict[str, Any]:
+    cfg = _config()
+    full = {
+        **params,
+        "client_id": cfg["client_id"] or "",
+        "client_secret": cfg["client_secret"] or "",
+    }
+    try:
+        resp = requests.get(TOKEN_URL, params=full, timeout=10.0, headers={"Accept": "application/json"})
+    except requests.RequestException as exc:
+        raise _CTraderError("unreachable") from exc
+    try:
+        data = resp.json()
+    except ValueError:
+        data = {}
+    if resp.status_code != 200 or not data.get("accessToken"):
+        raise _CTraderError("auth_failed", code=str(data.get("errorCode") or resp.status_code))
+    return data
+
+
+def exchange_code(code: str) -> Dict[str, Any]:
+    """Exchange an OAuth authorization code for tokens (used by the
+    /ctrader/callback route). Persists the refresh token; returns a
+    small summary including whether persistence succeeded."""
+    data = _token_request(
+        {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri()}
+    )
+    saved = False
+    if data.get("refreshToken"):
+        saved = _save_refresh_token(str(data["refreshToken"]))
+    _token_cache["access"] = data.get("accessToken")
+    _token_cache["expires_at"] = time.time() + float(data.get("expiresIn") or 2628000) - 120
+    return {"access_token": data.get("accessToken"), "refresh_saved": saved}
+
+
+def get_access_token(force: bool = False) -> Optional[str]:
+    """Current access token: env override, memory cache, or a refresh
+    (which rotates and re-persists the refresh token)."""
+    direct = _env("CTRADER_ACCESS_TOKEN")
+    if direct:
+        return direct
+    now = time.time()
+    if not force and _token_cache["access"] and now < float(_token_cache["expires_at"]):
+        return str(_token_cache["access"])
+    refresh = _load_refresh_token()
+    if not refresh:
+        return None
+    data = _token_request({"grant_type": "refresh_token", "refresh_token": refresh})
+    if data.get("refreshToken"):
+        _save_refresh_token(str(data["refreshToken"]))
+    _token_cache["access"] = data.get("accessToken")
+    _token_cache["expires_at"] = now + float(data.get("expiresIn") or 2628000) - 120
+    return str(data["accessToken"])
+
+
+# ---------------------------------------------------------------------------
+# Protobuf socket session
+# ---------------------------------------------------------------------------
+
+_RES_CLASSES = {
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_APPLICATION_AUTH_RES"): _oa.ProtoOAApplicationAuthRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_GET_ACCOUNTS_BY_ACCESS_TOKEN_RES"): _oa.ProtoOAGetAccountListByAccessTokenRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_ACCOUNT_AUTH_RES"): _oa.ProtoOAAccountAuthRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_TRADER_RES"): _oa.ProtoOATraderRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_RECONCILE_RES"): _oa.ProtoOAReconcileRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_SYMBOLS_LIST_RES"): _oa.ProtoOASymbolsListRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_SYMBOL_BY_ID_RES"): _oa.ProtoOASymbolByIdRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_ASSET_LIST_RES"): _oa.ProtoOAAssetListRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_GET_POSITION_UNREALIZED_PNL_RES"): _oa.ProtoOAGetPositionUnrealizedPnLRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_SUBSCRIBE_SPOTS_RES"): _oa.ProtoOASubscribeSpotsRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_UNSUBSCRIBE_SPOTS_RES"): _oa.ProtoOAUnsubscribeSpotsRes,
+}
+_SPOT_EVENT_TYPE = _oam.ProtoOAPayloadType.Value("PROTO_OA_SPOT_EVENT")
+_OA_ERROR_TYPE = _oam.ProtoOAPayloadType.Value("PROTO_OA_ERROR_RES")
+_COMMON_ERROR_TYPE = _common_model.ProtoPayloadType.Value("ERROR_RES")
+
+
+class _Session:
+    """One short-lived TLS protobuf session. Requests are correlated
+    by clientMsgId; spot events arriving at any time are stashed."""
+
+    def __init__(self, host: str, port: int):
+        ctx = ssl.create_default_context()
+        raw = socket.create_connection((host, port), timeout=10.0)
+        self._sock = ctx.wrap_socket(raw, server_hostname=host)
+        self._buf = b""
+        self.spots: Dict[int, Tuple[Optional[int], Optional[int]]] = {}
+
+    def close(self) -> None:
+        try:
+            self._sock.close()
+        except Exception:
+            pass
+
+    def _read_exact(self, n: int) -> bytes:
+        while len(self._buf) < n:
+            chunk = self._sock.recv(65536)
+            if not chunk:
+                raise _CTraderError("unreachable")
+            self._buf += chunk
+        out, self._buf = self._buf[:n], self._buf[n:]
+        return out
+
+    def _read_msg(self, timeout: float) -> _common.ProtoMessage:
+        self._sock.settimeout(timeout)
+        try:
+            (length,) = struct.unpack(">I", self._read_exact(4))
+            payload = self._read_exact(length)
+        except (socket.timeout, TimeoutError) as exc:
+            raise _CTraderError("unreachable") from exc
+        except OSError as exc:
+            raise _CTraderError("unreachable") from exc
+        msg = _common.ProtoMessage()
+        msg.ParseFromString(payload)
+        return msg
+
+    def _stash(self, msg: _common.ProtoMessage) -> None:
+        if msg.payloadType == _SPOT_EVENT_TYPE:
+            ev = _oa.ProtoOASpotEvent()
+            ev.ParseFromString(msg.payload)
+            bid = ev.bid if ev.HasField("bid") else None
+            ask = ev.ask if ev.HasField("ask") else None
+            prev = self.spots.get(ev.symbolId, (None, None))
+            self.spots[ev.symbolId] = (bid if bid is not None else prev[0], ask if ask is not None else prev[1])
+
+    def call(self, req: Any, timeout: float = 10.0) -> Any:
+        msg_id = uuid.uuid4().hex
+        envelope = _common.ProtoMessage(
+            payloadType=req.payloadType,
+            payload=req.SerializeToString(),
+            clientMsgId=msg_id,
+        )
+        data = envelope.SerializeToString()
+        try:
+            self._sock.sendall(struct.pack(">I", len(data)) + data)
+        except OSError as exc:
+            raise _CTraderError("unreachable") from exc
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            incoming = self._read_msg(max(0.1, deadline - time.time()))
+            if incoming.payloadType == _SPOT_EVENT_TYPE:
+                self._stash(incoming)
+                continue
+            if incoming.payloadType == _OA_ERROR_TYPE:
+                err = _oa.ProtoOAErrorRes()
+                err.ParseFromString(incoming.payload)
+                raise _CTraderError("auth_failed" if "TOKEN" in (err.errorCode or "") or "AUTH" in (err.errorCode or "") else "error", code=err.errorCode)
+            if incoming.payloadType == _COMMON_ERROR_TYPE:
+                raise _CTraderError("error")
+            if incoming.clientMsgId == msg_id:
+                res_cls = _RES_CLASSES.get(incoming.payloadType)
+                if res_cls is None:
+                    raise _CTraderError("error")
+                res = res_cls()
+                res.ParseFromString(incoming.payload)
+                return res
+        raise _CTraderError("unreachable")
+
+    def get_spots(self, ctid: int, symbol_ids: List[int], wait: float = 1.2) -> Dict[int, Tuple[Optional[int], Optional[int]]]:
+        if not symbol_ids:
+            return {}
+        req = _oa.ProtoOASubscribeSpotsReq(ctidTraderAccountId=ctid, symbolId=symbol_ids)
+        self.call(req)
+        deadline = time.time() + wait
+        while time.time() < deadline and len(self.spots) < len(symbol_ids):
+            try:
+                self._stash(self._read_msg(max(0.05, deadline - time.time())))
+            except _CTraderError:
+                break
+        try:
+            self.call(_oa.ProtoOAUnsubscribeSpotsReq(ctidTraderAccountId=ctid, symbolId=symbol_ids), timeout=3.0)
+        except _CTraderError:
+            pass
+        return dict(self.spots)
+
+
+def _open_session() -> _Session:
+    cfg = _config()
+    host, port = _HOSTS.get(cfg["environment"] or "demo", _HOSTS["demo"])
+    try:
+        return _Session(host, port)
+    except _CTraderError:
+        raise
+    except (OSError, ssl.SSLError) as exc:
+        raise _CTraderError("unreachable") from exc
+
+
+def _authed_session(access_token: str):
+    """Open a session, authenticate the application, and return
+    (session, chosen ctidTraderAccount, account list)."""
+    cfg = _config()
+    session = _open_session()
+    try:
+        session.call(_oa.ProtoOAApplicationAuthReq(clientId=cfg["client_id"] or "", clientSecret=cfg["client_secret"] or ""))
+        res = session.call(_oa.ProtoOAGetAccountListByAccessTokenReq(accessToken=access_token))
+        accounts = list(res.ctidTraderAccount)
+        if not accounts:
+            raise _CTraderError("auth_failed", code="no_accounts")
+        chosen = None
+        wanted = cfg["account_id"]
+        if wanted:
+            for a in accounts:
+                if str(a.ctidTraderAccountId) == str(wanted):
+                    chosen = a
+                    break
+        if chosen is None:
+            demo = [a for a in accounts if not a.isLive]
+            chosen = demo[0] if demo else accounts[0]
+        session.call(_oa.ProtoOAAccountAuthReq(ctidTraderAccountId=chosen.ctidTraderAccountId, accessToken=access_token))
+        return session, chosen, accounts
+    except Exception:
+        session.close()
+        raise
+
+
+def list_accounts(access_token: str) -> List[Dict[str, Any]]:
+    """Accounts visible to a fresh access token (callback page)."""
+    cfg = _config()
+    session = _open_session()
+    try:
+        session.call(_oa.ProtoOAApplicationAuthReq(clientId=cfg["client_id"] or "", clientSecret=cfg["client_secret"] or ""))
+        res = session.call(_oa.ProtoOAGetAccountListByAccessTokenReq(accessToken=access_token))
+        return [
+            {"ctid": a.ctidTraderAccountId, "login": a.traderLogin, "is_live": bool(a.isLive)}
+            for a in res.ctidTraderAccount
+        ]
+    finally:
+        session.close()
+
+
+# ---------------------------------------------------------------------------
+# Snapshot
+# ---------------------------------------------------------------------------
+
+def _risk_home(symbol: str, account_currency: str, units: float, entry: Optional[float], stop: Optional[float], current: Optional[float]) -> Optional[float]:
+    """Dollar risk at the stop in the account currency — same rule as
+    the other broker views: exact when the quote currency is the
+    account currency, price-converted for USDJPY-style symbols,
+    otherwise None rather than a guess."""
+    if entry is None or stop is None:
+        return None
+    dist = abs(entry - stop)
+    s = str(symbol or "")
+    if len(s) < 6:
+        return None
+    base, quote = s[:3], s[3:6]
+    if quote == account_currency:
+        return abs(units) * dist
+    if base == account_currency and current:
+        return abs(units) * dist / current
+    return None
+
+
+def _iso_ms(ms: Any) -> Optional[str]:
+    try:
+        v = int(ms)
+    except (TypeError, ValueError):
+        return None
+    if v <= 0:
+        return None
+    return datetime.fromtimestamp(v / 1000.0, tz=timezone.utc).isoformat()
+
+
+def fetch_snapshot(session_factory: Optional[Callable[[str], Any]] = None, access_token: Optional[str] = None) -> Dict[str, Any]:
+    cfg = _config()
+    demo = cfg["environment"] != "live"
+    base: Dict[str, Any] = {
+        "available": False,
+        "reason": None,
+        "practice": demo,
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "account": None,
+        "positions": [],
+        "orders": [],
+    }
+    if not cfg["client_id"] or not cfg["client_secret"]:
+        base["reason"] = "not_configured"
+        return base
+
+    try:
+        token = access_token or get_access_token()
+    except _CTraderError as exc:
+        base["reason"] = exc.reason
+        return base
+    if not token:
+        base["reason"] = "not_authorized"
+        return base
+
+    session = None
+    try:
+        if session_factory is not None:
+            session, chosen, _accounts = session_factory(token)
+            ctid = chosen.ctidTraderAccountId
+            is_live = bool(chosen.isLive)
+            login = chosen.traderLogin
+        else:
+            session, chosen, _accounts = _authed_session(token)
+            ctid = chosen.ctidTraderAccountId
+            is_live = bool(chosen.isLive)
+            login = chosen.traderLogin
+
+        trader = session.call(_oa.ProtoOATraderReq(ctidTraderAccountId=ctid)).trader
+        money_digits = trader.moneyDigits or 2
+        money_scale = float(10 ** money_digits)
+        balance = trader.balance / money_scale
+
+        currency = "USD"
+        try:
+            assets = session.call(_oa.ProtoOAAssetListReq(ctidTraderAccountId=ctid)).asset
+            for asset in assets:
+                if asset.assetId == trader.depositAssetId:
+                    currency = asset.name or currency
+                    break
+        except _CTraderError:
+            pass
+
+        reconcile = session.call(_oa.ProtoOAReconcileReq(ctidTraderAccountId=ctid))
+        raw_positions = list(reconcile.position)
+        raw_orders = list(reconcile.order)
+
+        symbols = session.call(_oa.ProtoOASymbolsListReq(ctidTraderAccountId=ctid)).symbol
+        names = {s.symbolId: s.symbolName for s in symbols}
+
+        needed_ids = sorted(
+            {p.tradeData.symbolId for p in raw_positions} | {o.tradeData.symbolId for o in raw_orders}
+        )
+        digits: Dict[int, int] = {}
+        for sid in needed_ids:
+            try:
+                detail = session.call(_oa.ProtoOASymbolByIdReq(ctidTraderAccountId=ctid, symbolId=[sid]))
+                for sym in detail.symbol:
+                    digits[sym.symbolId] = sym.digits or 2
+            except _CTraderError:
+                pass
+
+        pnl_by_position: Dict[int, float] = {}
+        if raw_positions:
+            try:
+                pnl_res = session.call(_oa.ProtoOAGetPositionUnrealizedPnLReq(ctidTraderAccountId=ctid))
+                pnl_scale = float(10 ** (pnl_res.moneyDigits or money_digits))
+                for entry in pnl_res.positionUnrealizedPnL:
+                    pnl_by_position[entry.positionId] = entry.netUnrealizedPnL / pnl_scale
+            except _CTraderError:
+                pass
+
+        raw_spots = session.get_spots(ctid, needed_ids) if needed_ids else {}
+
+        positions: List[Dict[str, Any]] = []
+        total_risk = 0.0
+        any_risk = False
+        total_unreal = 0.0
+        margin_used = 0.0
+        for p in raw_positions:
+            sid = p.tradeData.symbolId
+            name = names.get(sid, str(sid))
+            side_name = _oam.ProtoOATradeSide.Name(p.tradeData.tradeSide)
+            is_long = side_name == "BUY"
+            units = abs(p.tradeData.volume) / 100.0
+            scale = float(10 ** digits.get(sid, 2))
+            bid_raw, ask_raw = raw_spots.get(sid, (None, None))
+            bid = bid_raw / scale if bid_raw else None
+            ask = ask_raw / scale if ask_raw else None
+            current = bid if is_long else ask
+            stop = p.stopLoss if p.stopLoss else None
+            tp = p.takeProfit if p.takeProfit else None
+            unreal = pnl_by_position.get(p.positionId)
+            if unreal is not None:
+                total_unreal += unreal
+            margin_used += (p.usedMargin or 0) / money_scale
+            risk = _risk_home(name, currency, units, p.price, stop, current)
+            if risk is not None:
+                total_risk += risk
+                any_risk = True
+            positions.append(
+                {
+                    "instrument": name,
+                    "symbol": name,
+                    "side": "LONG" if is_long else "SHORT",
+                    "units": units,
+                    "avg_price": p.price,
+                    "current_price": current,
+                    "unrealized_pl": unreal,
+                    "stop_price": stop,
+                    "take_profit_price": tp,
+                    "risk_dollars": risk,
+                }
+            )
+
+        equity = balance + total_unreal
+        login_str = str(login or "")
+        base["account"] = {
+            "id_masked": ("••••" + login_str[-4:]) if len(login_str) >= 4 else "••••",
+            "alias": trader.brokerName or None,
+            "login": login,
+            "is_live": is_live,
+            "currency": currency,
+            "balance": balance,
+            "nav": equity,
+            "margin_used": margin_used,
+            "margin_available": equity - margin_used,
+            "unrealized_pl": total_unreal,
+            "realized_pl": None,
+            "open_position_count": len(positions),
+            "open_trade_count": len(positions),
+            "pending_order_count": len(raw_orders),
+            "open_risk_dollars": total_risk if any_risk else None,
+            "max_leverage": (trader.maxLeverage / 100.0) if trader.maxLeverage else None,
+            "swap_free": bool(trader.swapFree),
+        }
+        base["positions"] = positions
+
+        orders: List[Dict[str, Any]] = []
+        for o in raw_orders:
+            status = _oam.ProtoOAOrderStatus.Name(o.orderStatus)
+            if any(bad in status for bad in ("FILLED", "CANCELLED", "EXPIRED", "REJECTED")):
+                continue
+            sid = o.tradeData.symbolId
+            name = names.get(sid, str(sid))
+            price = o.limitPrice or o.stopPrice or None
+            orders.append(
+                {
+                    "id": str(o.orderId),
+                    "created_at": _iso_ms(o.utcLastUpdateTimestamp),
+                    "instrument": name,
+                    "symbol": name,
+                    "type": _oam.ProtoOAOrderType.Name(o.orderType),
+                    "side": "BUY" if _oam.ProtoOATradeSide.Name(o.tradeData.tradeSide) == "BUY" else "SELL",
+                    "units": abs(o.tradeData.volume) / 100.0,
+                    "price": price,
+                    "stop_loss_price": o.stopLoss if o.stopLoss else None,
+                    "take_profit_price": o.takeProfit if o.takeProfit else None,
+                    "time_in_force": _oam.ProtoOATimeInForce.Name(o.timeInForce) if o.HasField("timeInForce") else None,
+                    "state": status.replace("ORDER_STATUS_", ""),
+                }
+            )
+        base["orders"] = orders
+        base["available"] = True
+        return base
+    except _CTraderError as exc:
+        base["reason"] = exc.reason
+        return base
+    except Exception:
+        base["reason"] = "error"
+        return base
+    finally:
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
+
+
+def get_snapshot(force: bool = False) -> Dict[str, Any]:
+    now = time.monotonic()
+    if not force and _cache["data"] is not None and (now - float(_cache["at"])) < CORE_TTL_SECONDS:
+        return _cache["data"]
+    data = fetch_snapshot()
+    _cache["at"] = now
+    _cache["data"] = data
+    return data
