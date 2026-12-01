@@ -45,14 +45,19 @@ import os
 import re
 import socket
 import ssl
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CORE_TTL_SECONDS = 10.0
+CORE_TTL_SECONDS = 30.0
 
 _cache: Dict[str, Any] = {"at": 0.0, "data": None}
+_last_good: Optional[Dict[str, Any]] = None
+_fetch_lock = threading.Lock()
+_session_lock = threading.Lock()
+_last_session_at = 0.0
 
 SOH = "\x01"
 
@@ -203,12 +208,24 @@ class _FixSession:
         msgs, self._buf = extract_messages(self._buf)
         return msgs
 
-    def _collect(self, deadline_s: float, on_msg: Callable[[List[Tuple[str, str]]], bool]) -> None:
+    def _collect(self, deadline_s: float, on_msg: Callable[[List[Tuple[str, str]]], bool], idle_s: Optional[float] = None) -> None:
         """Read until on_msg returns True (done) or the deadline hits.
-        Answers Test Requests with heartbeats along the way."""
+        Answers Test Requests with heartbeats along the way. When
+        idle_s is set, also stop after that many seconds of silence
+        once at least one application message has arrived — cServer
+        does not reliably send totals on every response, and waiting
+        out the full deadline on every poll makes snapshots slow
+        enough to collide with the next one."""
         deadline = time.time() + deadline_s
+        seen_any = False
+        last_msg_at = time.time()
         while time.time() < deadline:
-            for msg in self._pump(max(0.05, deadline - time.time())):
+            if idle_s is not None and seen_any and (time.time() - last_msg_at) > idle_s:
+                return
+            wait = deadline - time.time()
+            if idle_s is not None:
+                wait = min(wait, 0.25)
+            for msg in self._pump(max(0.05, wait)):
                 msg_type = first(msg, "35")
                 if msg_type == "1":  # Test Request -> Heartbeat
                     test_id = first(msg, "112")
@@ -216,6 +233,8 @@ class _FixSession:
                     continue
                 if msg_type in ("0", "2", "4"):  # heartbeat / resend / seq reset
                     continue
+                seen_any = True
+                last_msg_at = time.time()
                 if on_msg(msg):
                     return
 
@@ -272,7 +291,7 @@ class _FixSession:
                 state["done"] = True
             return state["done"]
 
-        self._collect(4.0, on_msg)
+        self._collect(4.0, on_msg, idle_s=1.0)
         return symbols
 
     def quotes(self, symbol_ids: List[int]) -> Dict[int, Tuple[Optional[float], Optional[float]]]:
@@ -328,7 +347,7 @@ class _FixSession:
                 total["n"] = int(tot)
             return total["n"] is not None and len(reports) >= total["n"]
 
-        self._collect(6.0, on_msg)
+        self._collect(5.0, on_msg, idle_s=1.0)
         return reports
 
     def orders(self) -> List[List[Tuple[str, str]]]:
@@ -350,7 +369,7 @@ class _FixSession:
                 return True
             return len(reports) >= 1000  # hard cap; pending filter applies later
 
-        self._collect(6.0, on_msg)
+        self._collect(5.0, on_msg, idle_s=1.0)
         return reports
 
     def new_order_single(self, fields: List[Tuple[int, str]], cl_ord_id: str) -> Optional[List[Tuple[str, str]]]:
@@ -396,6 +415,16 @@ class _FixSession:
 
 
 def _open_session(cfg: Dict[str, Any], sub_id: str) -> _FixSession:
+    # cServer throttles rapid logons from the same SenderCompID:
+    # back-to-back session establishments intermittently get
+    # dropped, which surfaced on F4 as alternating
+    # available / "unreachable". Pace establishments globally.
+    global _last_session_at
+    with _session_lock:
+        wait = 1.5 - (time.monotonic() - _last_session_at)
+        if wait > 0:
+            time.sleep(wait)
+        _last_session_at = time.monotonic()
     session = _FixSession(cfg, sub_id)
     try:
         session.logon()
@@ -614,10 +643,36 @@ def fetch_snapshot(
 
 
 def get_snapshot(force: bool = False) -> Dict[str, Any]:
+    """Cached, serialized snapshot access for the dashboard.
+
+    Fetches are serialized with a lock: two overlapping polls must
+    never open competing FIX sessions under the same SenderCompID,
+    because cServer drops the duplicate logon — the original cause
+    of F4 alternating between live data and "unreachable". A failed
+    fetch is retried once after a pause; if it still fails and a
+    previous good snapshot exists, that snapshot is served with
+    "stale": True (its fetched_at shows its real age) instead of
+    blanking the page."""
+    global _last_good
     now = time.monotonic()
     if not force and _cache["data"] is not None and (now - float(_cache["at"])) < CORE_TTL_SECONDS:
         return _cache["data"]
-    data = fetch_snapshot()
-    _cache["at"] = now
-    _cache["data"] = data
-    return data
+    with _fetch_lock:
+        now = time.monotonic()
+        if not force and _cache["data"] is not None and (now - float(_cache["at"])) < CORE_TTL_SECONDS:
+            return _cache["data"]
+        data = fetch_snapshot()
+        if not data.get("available"):
+            time.sleep(1.5)
+            data = fetch_snapshot()
+        if data.get("available"):
+            _cache["at"] = time.monotonic()
+            _cache["data"] = data
+            _last_good = data
+            return data
+        if _last_good is not None:
+            stale = dict(_last_good)
+            stale["stale"] = True
+            stale["reason"] = data.get("reason")
+            return stale
+        return data

@@ -1945,7 +1945,7 @@
       const orders = data.orders || [];
       const unrealTotal = positions.reduce((s, p) => s + (Number(p.unrealized_pl) || 0), 0);
 
-      $("ctrader-meta").textContent = `${a.is_live ? "LIVE" : "DEMO"} · FIX API · ${esc(a.alias || "CTRADER")} · LOGIN ${a.id_masked || "••••"} · AS OF ${fmtTs(data.fetched_at)} UTC${_ctraderLive ? " · ● LIVE 10s" : ""}`;
+      $("ctrader-meta").textContent = `${a.is_live ? "LIVE" : "DEMO"} · FIX API · ${esc(a.alias || "CTRADER")} · LOGIN ${a.id_masked || "••••"} · AS OF ${fmtTs(data.fetched_at)} UTC${data.stale ? " · STALE — RECONNECTING" : _ctraderLive ? " · ● LIVE 10s" : ""}`;
 
       const box = (label, val, cls = "") => `<div class="stat-box"><div class="sb-label">${label}</div><div class="sb-val ${cls}">${val}</div></div>`;
       statsEl.innerHTML =

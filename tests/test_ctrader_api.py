@@ -155,6 +155,34 @@ def test_logon_rejection_maps_to_auth_failed():
     assert snap["reason"] == "auth_failed"
 
 
+def test_get_snapshot_serves_last_good_on_failure(monkeypatch):
+    good = {"available": True, "practice": True, "fetched_at": "t0", "account": {}, "positions": [], "orders": []}
+    bad = {"available": False, "reason": "unreachable", "practice": True, "fetched_at": "t1", "account": None, "positions": [], "orders": []}
+    calls = {"n": 0}
+
+    def fake_fetch():
+        calls["n"] += 1
+        return good if calls["n"] == 1 else bad
+
+    monkeypatch.setattr(ctrader_service, "fetch_snapshot", fake_fetch)
+    monkeypatch.setattr(ctrader_service, "_last_good", None)
+    ctrader_service._cache.update({"at": 0.0, "data": None})
+    monkeypatch.setattr(ctrader_service.time, "sleep", lambda s: None)
+
+    first_hit = ctrader_service.get_snapshot(force=True)
+    assert first_hit["available"] is True
+
+    # Cache expired -> refetch fails twice (initial + one retry) ->
+    # the last good snapshot is served, marked stale, never blanked.
+    ctrader_service._cache.update({"at": 0.0, "data": None})
+    second = ctrader_service.get_snapshot(force=True)
+    assert second["available"] is True
+    assert second["stale"] is True
+    assert second["reason"] == "unreachable"
+    assert second["fetched_at"] == "t0"
+    assert calls["n"] == 3  # 1 success + 2 failed attempts
+
+
 def test_endpoint_and_page(monkeypatch):
     import web.app as app_module
 
