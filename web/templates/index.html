@@ -412,8 +412,8 @@
 
     .kv { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 5px 0; border-bottom: 1px dashed var(--line-soft); }
     .kv:last-child { border-bottom: none; }
-    .kv-k { color: var(--text-faint); font-size: 12px; }
-    .kv-v { font-family: var(--mono); font-weight: 600; font-size: 12.5px; white-space: nowrap; }
+    .kv-k { color: var(--text-faint); font-size: 12px; white-space: nowrap; flex: none; }
+    .kv-v { font-family: var(--mono); font-weight: 600; font-size: 12.5px; text-align: right; min-width: 0; }
 
     .ls-bar { display: flex; height: 10px; border: 1px solid var(--line); margin: 6px 0 2px; }
     .ls-long { background: var(--up-dim); }
@@ -1182,7 +1182,7 @@
       $("exp-max").textContent = orders.length ? "$" + fmtNum(Math.max(...orders.map((o) => Number(o.dollar_risk) || 0)), 2) : "—";
       $("exp-ls").textContent = orders.length ? `${longs.length} L / ${shorts.length} S` : "—";
       $("ls-long").style.width = orders.length ? (longs.length / orders.length) * 100 + "%" : "50%";
-      $("exp-cash").textContent = orders.length ? "Partially invested" : "100% cash — no edge passed";
+      $("exp-cash").textContent = orders.length ? "Partially invested" : "100% cash";
 
       renderOrders();
       renderWatchlist();
