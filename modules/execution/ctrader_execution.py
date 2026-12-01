@@ -45,13 +45,19 @@ from config.settings import get_config
 from modules.execution.risk_and_order import SizedTradeOrder
 from web.ctrader_service import _CTraderError, execution_configured, open_trading_session
 
-_SPOT_SYMBOLS = {"XAUUSD", "EURUSD", "GBPUSD", "USDJPY"}
+_CTRADER_SYMBOLS = {"XAUUSD", "EURUSD", "BTCUSD", "USTEC", "US30"}
 
 
 def _qty_step(symbol: str) -> float:
-    # Fallback steps when the broker's symbol spec is unavailable:
-    # FX pairs trade in 1000-unit steps (0.01 lot) on cTrader;
-    # XAUUSD in 1-unit (1 oz) steps.
+    # Fallback steps, used only when the broker's live symbol spec
+    # is unavailable (the TradingSession adapter normally supplies
+    # the real min/step): FX pairs trade in 1000-unit steps
+    # (0.01 lot) on cTrader; XAUUSD in 1-unit (1 oz) steps;
+    # BTCUSD in 0.01 BTC steps; the index CFDs in 0.1-unit steps.
+    if symbol == "BTCUSD":
+        return 0.01
+    if symbol in ("USTEC", "US30"):
+        return 0.1
     return 1000.0 if len(symbol) == 6 and symbol.isalpha() and symbol != "XAUUSD" else 1.0
 
 
@@ -260,7 +266,7 @@ class CTraderExecutionDesk:
 
         if action not in ("BUY", "SELL"):
             return self._record(order, "REJECTED", reason=f"invalid action '{order.action}'")
-        if symbol not in _SPOT_SYMBOLS or symbol not in name_to_info:
+        if symbol not in _CTRADER_SYMBOLS or symbol not in name_to_info:
             return self._record(order, "UNSUPPORTED", reason=f"symbol '{symbol}' not available on the cTrader account")
         info = name_to_info[symbol]
         symbol_id = info["id"]

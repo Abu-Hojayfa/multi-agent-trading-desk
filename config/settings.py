@@ -141,6 +141,8 @@ class AlpacaConfig:
             "GBPUSD": "FXB",
             "USDJPY": "FXY",
             "BTCUSD": "BTC/USD",
+            "USTEC": "QQQ",
+            "US30": "DIA",
             "SPY": "SPY",
             "QQQ": "QQQ",
             "NVDA": "NVDA",
@@ -181,6 +183,8 @@ class BacktestCostConfig:
             "QQQ": 1.2,
             "NVDA": 2.0,
             "BTCUSD": 8.0,
+            "USTEC": 2.0,
+            "US30": 2.5,
         }
     )
 
@@ -257,7 +261,13 @@ class PipelineConfig:
     backtest_sim: BacktestConfig = field(default_factory=BacktestConfig)
     strategy: StrategyConfig = field(default_factory=StrategyConfig)
     default_tickers: List[str] = field(
-        default_factory=lambda: ["EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "SPY", "QQQ", "NVDA", "BTCUSD"]
+        # Trading universe set by Abu 2026-12-01: gold, euro, bitcoin
+        # and the two big US index CFDs. GBPUSD/USDJPY (sub-1.0 OOS
+        # profit factors) and the single stocks were dropped; QQQ
+        # remains only as the Alpaca proxy for USTEC. NOTE: BTCUSD,
+        # USTEC and US30 have no validation-suite results yet — they
+        # trade on the same signal stack unvalidated, by Abu's call.
+        default_factory=lambda: ["XAUUSD", "EURUSD", "BTCUSD", "USTEC", "US30"]
     )
 
 

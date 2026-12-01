@@ -56,7 +56,7 @@ class FakeTradingSession:
 
     def __init__(self, pending=None, spots=None):
         self._pending = pending or []
-        self._spots = spots or {41: (2600.0, 2600.30), 1: (1.08500, 1.08520)}
+        self._spots = spots or {41: (2600.0, 2600.30), 1: (1.08500, 1.08520), 21: (91000.0, 91060.0), 45: (18000.0, 18002.0)}
         self.placed = []
         self.cancelled = []
         self.closed = False
@@ -65,6 +65,9 @@ class FakeTradingSession:
         return {
             "XAUUSD": {"id": 41, "digits": 2, "min_units": 1.0, "step_units": 1.0, "max_units": 100000.0},
             "EURUSD": {"id": 1, "digits": 5, "min_units": 1000.0, "step_units": 1000.0, "max_units": 10000000.0},
+            "BTCUSD": {"id": 21, "digits": 2, "min_units": 0.01, "step_units": 0.01, "max_units": 100.0},
+            "USTEC": {"id": 45, "digits": 2, "min_units": 0.1, "step_units": 0.1, "max_units": 10000.0},
+            "US30": {"id": 46, "digits": 2, "min_units": 0.1, "step_units": 0.1, "max_units": 10000.0},
         }
 
     def spots(self, symbol_ids):
@@ -112,6 +115,32 @@ def test_stage_fx_quantity_floors_to_1000_step(tmp_path):
     (rec,) = desk(session).stage_orders([order], now_utc=NOW, output_path=tmp_path / "s.json")
     assert rec["status"] == "SUBMITTED"
     assert session.placed[0]["volume_units"] == 5000.0
+
+
+def test_stage_btcusd_fractional_quantity(tmp_path):
+    session = FakeTradingSession()
+    order = make_order(ticker="BTCUSD", qty=0.349, entry=91000.0, sl=88000.0, tp=97000.0)
+    (rec,) = desk(session).stage_orders([order], now_utc=NOW, output_path=tmp_path / "s.json")
+    assert rec["status"] == "SUBMITTED"
+    assert rec["symbol_id"] == 21
+    assert session.placed[0]["volume_units"] == 0.34  # floored to the 0.01 BTC step
+    assert "matd-BTCUSD-BUY-0.34-91000.00" in rec["cl_ord_id"]
+
+
+def test_stage_ustec_index(tmp_path):
+    session = FakeTradingSession()
+    order = make_order(ticker="USTEC", qty=12.34, entry=18000.0, sl=17850.0, tp=18300.0)
+    (rec,) = desk(session).stage_orders([order], now_utc=NOW, output_path=tmp_path / "s.json")
+    assert rec["status"] == "SUBMITTED"
+    assert session.placed[0]["volume_units"] == 12.3  # floored to the 0.1 step
+
+
+def test_stage_dropped_pair_now_unsupported(tmp_path):
+    session = FakeTradingSession()
+    order = make_order(ticker="GBPUSD", qty=5000.0, entry=1.2700, sl=1.2670, tp=1.2760)
+    (rec,) = desk(session).stage_orders([order], now_utc=NOW, output_path=tmp_path / "s.json")
+    assert rec["status"] == "UNSUPPORTED"
+    assert session.placed == []
 
 
 def test_stage_below_minimum_rejected(tmp_path):
