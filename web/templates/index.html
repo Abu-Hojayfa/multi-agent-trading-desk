@@ -267,6 +267,7 @@
     .view { display: flex; flex-direction: column; }
     #view-history { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
     #view-alpaca { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+    #view-oanda { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
     .alpaca-cols { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 8px; align-items: start; }
     .alpaca-cols > .col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
     @media (max-width: 1180px) { .alpaca-cols { grid-template-columns: 1fr; } }
@@ -582,6 +583,7 @@
       <button id="tab-live" class="fn-tab active" type="button" onclick="switchTab('live')"><span class="fn-key">F1</span> LIVE DESK</button>
       <button id="tab-history" class="fn-tab" type="button" onclick="switchTab('history')"><span class="fn-key">F2</span> LEDGER / VALIDATION</button>
       <button id="tab-alpaca" class="fn-tab" type="button" onclick="switchTab('alpaca')"><span class="fn-key">F3</span> ALPACA PAPER</button>
+      <button id="tab-oanda" class="fn-tab" type="button" onclick="switchTab('oanda')"><span class="fn-key">F4</span> OANDA PRACTICE</button>
     </nav>
     <div class="topbar-right">
       <div class="clock-cell">
@@ -900,10 +902,65 @@
     </section>
   </div>
 
+  <div id="view-oanda" class="hidden">
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">OANDA Practice Account</h2>
+        <span id="oanda-meta" class="panel-meta">—</span>
+      </div>
+      <div class="stat-strip" id="oanda-stats"></div>
+      <div id="oanda-body"><div class="empty">LOADING OANDA ACCOUNT…</div></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Open Positions — Real Spot Instruments</h2>
+        <span id="oanda-pos-meta" class="panel-meta">—</span>
+      </div>
+      <div class="table-wrap">
+        <table class="tight">
+          <thead><tr>
+            <th>Instrument</th><th>Side</th>
+            <th class="num">Units</th><th class="num">Avg Entry</th><th class="num">Price</th>
+            <th class="num">Unreal. $</th>
+            <th class="num">Stop / TP</th><th class="num">Risk $</th>
+          </tr></thead>
+          <tbody id="oanda-positions"><tr><td colspan="8" class="empty">—</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Account Detail</h2>
+        <span class="panel-meta">AS REPORTED BY OANDA</span>
+      </div>
+      <div class="panel-body" id="oanda-account"><div class="empty">—</div></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Pending Orders</h2>
+        <span id="oanda-orders-meta" class="panel-meta">—</span>
+      </div>
+      <div class="table-wrap">
+        <table class="tight">
+          <thead><tr>
+            <th>Created (UTC)</th><th>Instrument</th><th>Side</th><th>Type</th>
+            <th class="num">Units</th><th class="num">Price</th>
+            <th class="num">SL on fill</th><th class="num">TP on fill</th>
+            <th>TIF</th><th>State</th>
+          </tr></thead>
+          <tbody id="oanda-orders"><tr><td colspan="10" class="empty">—</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
   <footer class="footerbar">
     <span><b>MATD</b> · paper trading &amp; research only — not financial advice</span>
     <span>Sources: ledger DB · static validation bundle · Alpaca paper API</span>
-    <span>Keys: <b>1</b> desk · <b>2</b> ledger · <b>3</b> alpaca · <b>R</b> sync · <b>/</b> search</span>
+    <span>Keys: <b>1</b> desk · <b>2</b> ledger · <b>3</b> alpaca · <b>4</b> oanda · <b>R</b> sync · <b>/</b> search</span>
     <span id="foot-updated">—</span>
   </footer>
 
@@ -1060,13 +1117,14 @@
 
     /* ================= tabs / keys ================= */
     function switchTab(tab) {
-      const views = { live: "/", history: "/history", alpaca: "/alpaca" };
+      const views = { live: "/", history: "/history", alpaca: "/alpaca", oanda: "/oanda" };
       if (!(tab in views)) tab = "live";
       for (const name of Object.keys(views)) {
         $("view-" + name).classList.toggle("hidden", name !== tab);
         $("tab-" + name).classList.toggle("active", name === tab);
       }
       setAlpacaLive(tab === "alpaca");
+      setOandaLive(tab === "oanda");
       if (window.location.pathname !== views[tab]) window.history.replaceState({}, "", views[tab]);
     }
     document.addEventListener("keydown", (e) => {
@@ -1078,6 +1136,7 @@
       if (e.key === "1") switchTab("live");
       else if (e.key === "2") switchTab("history");
       else if (e.key === "3") switchTab("alpaca");
+      else if (e.key === "4") switchTab("oanda");
       else if (e.key === "r" || e.key === "R") refreshAll(true);
       else if (e.key === "/") { e.preventDefault(); switchTab("history"); $("q-search").focus(); }
     });
@@ -1840,11 +1899,114 @@
         : `<tr><td colspan="11" class="empty">NO ORDERS ON THIS ACCOUNT YET</td></tr>`;
     }
 
+    /* ================= oanda practice ================= */
+    /* Same polling discipline as F3: refresh every 10s only while
+       this tab is on screen and the page is visible. Nothing polls
+       while the page is closed, so it costs ~nothing on a small plan. */
+    let _oandaTimer = null;
+    let _oandaLive = false;
+    function setOandaLive(on) {
+      _oandaLive = on;
+      if (_oandaTimer) { clearInterval(_oandaTimer); _oandaTimer = null; }
+      if (on) {
+        _oandaTimer = setInterval(() => { if (!document.hidden) loadOanda(); }, 10000);
+      }
+    }
+    const OANDA_REASONS = {
+      not_configured: `<b>OANDA is not connected on this server.</b> No practice-account token is configured, so there is no account data to show — and nothing here is simulated. A practice account is <b>free</b>: create one at oanda.com, generate a personal access token (My Account → API Access), then add <span class="mono">OANDA_API_TOKEN</span> and <span class="mono">OANDA_ACCOUNT_ID</span> (your practice account number, e.g. 101-001-…) to the deployment environment — Railway → your service → Variables — and redeploy. This page will then show the practice account trading the real spot instruments — XAU/USD, EUR/USD, GBP/USD, USD/JPY — the same instruments the strategy was backtested on.`,
+      auth_failed: `<b>OANDA rejected the configured token.</b> The server has OANDA_API_TOKEN / OANDA_ACCOUNT_ID set, but OANDA refused them. Usual causes: the token was revoked or regenerated, the account ID belongs to a live account while OANDA_ENVIRONMENT=practice (or the reverse), or a stray space crept into the variable. Fix the variables on the server and redeploy.`,
+      unreachable: `<b>OANDA could not be reached from the server.</b> The token is configured, but the request failed or timed out. This is usually transient — use SYNC to retry.`,
+      error: `<b>The OANDA request failed.</b> The token is configured, but the snapshot could not be built. Use SYNC to retry; if it persists, check the server logs.`,
+    };
+    async function loadOanda() {
+      let data;
+      try {
+        const res = await fetch("/api/oanda");
+        data = await res.json();
+      } catch (e) {
+        return;
+      }
+      const statsEl = $("oanda-stats");
+      const bodyEl = $("oanda-body");
+      if (!data.available) {
+        $("oanda-meta").textContent = data.practice === false ? "LIVE KEYS · ERROR" : "PRACTICE · NOT AVAILABLE";
+        statsEl.innerHTML = "";
+        bodyEl.innerHTML = `<div class="panel-body dim" style="line-height:1.7;max-width:900px;">${OANDA_REASONS[data.reason] || OANDA_REASONS.error}</div>`;
+        $("oanda-positions").innerHTML = `<tr><td colspan="8" class="empty">—</td></tr>`;
+        $("oanda-account").innerHTML = `<div class="empty">—</div>`;
+        $("oanda-orders").innerHTML = `<tr><td colspan="10" class="empty">—</td></tr>`;
+        $("oanda-pos-meta").textContent = "—";
+        $("oanda-orders-meta").textContent = "—";
+        return;
+      }
+
+      const a = data.account || {};
+      const positions = data.positions || [];
+      const orders = data.orders || [];
+      const unrealTotal = positions.reduce((s, p) => s + (Number(p.unrealized_pl) || 0), 0);
+
+      $("oanda-meta").textContent = `${data.practice === false ? "LIVE" : "PRACTICE"} · ACCT ${a.id_masked || "••••"} · ${esc(a.currency || "USD")} · AS OF ${fmtTs(data.fetched_at)} UTC${_oandaLive ? " · ● LIVE 10s" : ""}`;
+
+      const box = (label, val, cls = "") => `<div class="stat-box"><div class="sb-label">${label}</div><div class="sb-val ${cls}">${val}</div></div>`;
+      statsEl.innerHTML =
+        box("Net asset value", fmtMoney(a.nav)) +
+        box("Balance", fmtMoney(a.balance)) +
+        box("Unrealized P&L", (a.unrealized_pl == null ? "—" : (a.unrealized_pl >= 0 ? "+" : "−") + "$" + fmtNum(Math.abs(a.unrealized_pl))), a.unrealized_pl == null ? "" : a.unrealized_pl >= 0 ? "up" : "down") +
+        box("Margin used", fmtMoney(a.margin_used)) +
+        box("Margin available", fmtMoney(a.margin_available)) +
+        box("Positions", `${positions.length} <span class="${unrealTotal >= 0 ? "up" : "down"}" style="font-size:12px;">${positions.length ? fmtMoney(unrealTotal) : ""}</span>`) +
+        box("Open risk at stops", a.open_risk_dollars == null ? "—" : fmtMoney(a.open_risk_dollars, 0), a.open_risk_dollars == null ? "" : "down");
+
+      bodyEl.innerHTML = "";
+
+      /* positions */
+      $("oanda-pos-meta").textContent = `${positions.length} OPEN · UNREALIZED ${fmtMoney(unrealTotal)}${a.open_risk_dollars != null ? ` · RISK AT STOPS ${fmtMoney(a.open_risk_dollars, 0)}` : ""}`;
+      $("oanda-positions").innerHTML = positions.length ? positions.map((p) => `
+        <tr>
+          <td class="tkr">${esc(p.symbol)}<div class="faint mono" style="font-size:9.5px;font-weight:400;">${esc(p.instrument || "")} · SPOT</div></td>
+          <td>${p.side === "SHORT" ? '<span class="tag tag-sell">SHORT</span>' : '<span class="tag tag-buy">LONG</span>'}</td>
+          <td class="num">${fmtNum(p.units, Number(p.units) % 1 ? 2 : 0)}</td>
+          <td class="num">${fmtPrice(p.avg_price, p.symbol)}</td>
+          <td class="num">${fmtPrice(p.current_price, p.symbol)}</td>
+          <td class="num ${Number(p.unrealized_pl) >= 0 ? "up" : "down"}">${fmtMoney(p.unrealized_pl)}</td>
+          <td class="num">${p.stop_price == null ? '<span style="color:var(--down);font-weight:700;">NO STOP</span>' : fmtPrice(p.stop_price, p.symbol)}${p.take_profit_price == null ? "" : `<div style="color:var(--up);font-size:10.5px;">TP ${fmtPrice(p.take_profit_price, p.symbol)}</div>`}</td>
+          <td class="num ${p.risk_dollars == null ? "" : "down"}">${p.risk_dollars == null ? "—" : fmtMoney(p.risk_dollars, 0)}</td>
+        </tr>`).join("")
+        : `<tr><td colspan="8" class="empty">NO OPEN POSITIONS ON THE PRACTICE ACCOUNT</td></tr>`;
+
+      /* account detail */
+      $("oanda-account").innerHTML =
+        `<div class="kv"><span class="kv-k">Account alias</span><span class="kv-v">${esc(a.alias || "—")}</span></div>` +
+        `<div class="kv"><span class="kv-k">Currency</span><span class="kv-v">${esc(a.currency || "USD")}</span></div>` +
+        `<div class="kv"><span class="kv-k">Margin rate</span><span class="kv-v">${a.margin_rate == null ? "—" : fmtNum(Number(a.margin_rate) * 100, 2) + "%"}</span></div>` +
+        `<div class="kv"><span class="kv-k">Realized P&L (account lifetime)</span><span class="kv-v ${Number(a.realized_pl) >= 0 ? "up" : "down"}">${fmtMoney(a.realized_pl)}</span></div>` +
+        `<div class="kv"><span class="kv-k">Open positions / trades</span><span class="kv-v">${a.open_position_count ?? "—"} / ${a.open_trade_count ?? "—"}</span></div>` +
+        `<div class="kv"><span class="kv-k">Pending orders</span><span class="kv-v">${a.pending_order_count ?? "—"}</span></div>` +
+        `<div class="kv"><span class="kv-k">Environment</span><span class="kv-v">${data.practice === false ? "LIVE" : "PRACTICE (DEMO FUNDS)"}</span></div>`;
+
+      /* pending orders */
+      $("oanda-orders-meta").textContent = `${orders.length} PENDING`;
+      $("oanda-orders").innerHTML = orders.length ? orders.map((o) => `
+        <tr>
+          <td class="num" style="font-size:11.5px;">${fmtTs(o.created_at)}</td>
+          <td class="tkr">${esc(o.symbol)}</td>
+          <td>${o.side === "SELL" ? '<span class="tag tag-sell">SELL</span>' : '<span class="tag tag-buy">BUY</span>'}</td>
+          <td class="mono" style="font-size:11.5px;">${esc(String(o.type || "").replace("_ORDER", ""))}</td>
+          <td class="num">${fmtNum(o.units, Number(o.units) % 1 ? 2 : 0)}</td>
+          <td class="num">${fmtPrice(o.price, o.symbol)}</td>
+          <td class="num down">${o.stop_loss_price == null ? "—" : fmtPrice(o.stop_loss_price, o.symbol)}</td>
+          <td class="num up">${o.take_profit_price == null ? "—" : fmtPrice(o.take_profit_price, o.symbol)}</td>
+          <td class="mono" style="font-size:11.5px;">${esc(String(o.time_in_force || "").toUpperCase())}</td>
+          <td>${orderStatusTag(o.state)}</td>
+        </tr>`).join("")
+        : `<tr><td colspan="10" class="empty">NO PENDING ORDERS</td></tr>`;
+    }
+
     async function refreshAll(manual) {
       const btn = $("btn-sync");
       btn.disabled = true;
       try {
-        await Promise.all([loadOverview(), loadPredictions(), loadValidation(), loadAlpaca()]);
+        await Promise.all([loadOverview(), loadPredictions(), loadValidation(), loadAlpaca(), loadOanda()]);
         _lastUpdated = new Date();
         const t = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(_lastUpdated);
         $("st-updated").textContent = t;
@@ -1861,6 +2023,7 @@
     (function init() {
       if (window.location.pathname === "/history") switchTab("history");
       else if (window.location.pathname === "/alpaca") switchTab("alpaca");
+      else if (window.location.pathname === "/oanda") switchTab("oanda");
       renderSessions();
       renderPipeline();
       tickClocks();

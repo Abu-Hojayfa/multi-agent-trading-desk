@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from config.settings import get_config
 from web.alpaca_service import get_snapshot as get_alpaca_snapshot
+from web.oanda_service import get_snapshot as get_oanda_snapshot
 from web.ledger import (
     init_db,
     list_predictions,
@@ -58,6 +59,7 @@ def favicon() -> Response:
 @app.get("/", response_class=HTMLResponse)
 @app.get("/history", response_class=HTMLResponse)
 @app.get("/alpaca", response_class=HTMLResponse)
+@app.get("/oanda", response_class=HTMLResponse)
 def index() -> HTMLResponse:
     html_path = TEMPLATES_DIR / "index.html"
     return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
@@ -123,6 +125,18 @@ def alpaca(force: bool = Query(default=False)) -> Dict[str, Any]:
     the dashboard renders an honest state either way.
     """
     return get_alpaca_snapshot(force=force)
+
+
+@app.get("/api/oanda")
+def oanda(force: bool = Query(default=False)) -> Dict[str, Any]:
+    """
+    OANDA practice-account snapshot: account, open positions with
+    their live stop / take-profit orders, and pending orders for the
+    real spot instruments (XAU_USD, EUR_USD, ...). Returns
+    {"available": false, "reason": ...} when the token/account are
+    not configured or the broker errors.
+    """
+    return get_oanda_snapshot(force=force)
 
 
 @app.get("/api/validation")
