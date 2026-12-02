@@ -67,7 +67,7 @@ jobs:
         run: |
           SAMPLES="${{ github.event.inputs.sample_count || '50' }}"
           python scripts/run_pipeline.py \
-            --tickers XAUUSD EURUSD GBPUSD USDJPY SPY QQQ NVDA \
+            --tickers XAUUSD EURUSD BTCUSD USTEC US30 SPY QQQ \
             --sample-count "$SAMPLES"
           python scripts/resolve_predictions.py
 
