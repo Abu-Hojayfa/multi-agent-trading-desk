@@ -1779,12 +1779,11 @@
       error: `<b>The Alpaca request failed.</b> Keys are configured, but the snapshot could not be built. Use SYNC to retry; if it persists, check the server logs.`,
     };
     const BASE_TITLE = "MATD — Overnight Trading Desk";
-    function updateTabTitle(account) {
-      if (!account || account.day_pnl == null) { document.title = BASE_TITLE; return; }
-      const pnl = Number(account.day_pnl);
+    function updateTabTitle(openPnl) {
+      if (openPnl == null || !isFinite(openPnl)) { document.title = BASE_TITLE; return; }
+      const pnl = Number(openPnl);
       const sign = pnl >= 0 ? "+" : "−";
-      const pct = account.day_pnl_pct == null ? "" : ` (${sign}${Math.abs(Number(account.day_pnl_pct)).toFixed(2)}%)`;
-      document.title = `${sign}$${Math.abs(pnl).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${pct} · MATD`;
+      document.title = `${sign}$${Math.abs(pnl).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · MATD`;
     }
     async function loadAlpaca() {
       let data;
@@ -1815,11 +1814,15 @@
       }
 
       const a = data.account || {};
-      updateTabTitle(a);
       const positions = data.positions || [];
       const orders = data.orders || [];
       const fills = data.activities || [];
       const unrealTotal = positions.reduce((s, p) => s + (Number(p.unrealized_pl) || 0), 0);
+      const tradesSummary = data.trades || {};
+      const openPnl = positions.length
+        ? (tradesSummary.total_unrealized_pl != null ? Number(tradesSummary.total_unrealized_pl) : unrealTotal)
+        : null;
+      updateTabTitle(openPnl);
 
       $("st-alpaca").textContent = a.equity != null ? "EQ " + fmtMoney(a.equity, 0) : "CONNECTED";
       $("alpaca-meta").textContent = `${data.paper === false ? "LIVE" : "PAPER"} · ACCT ${a.account_number_masked || "••••"} · AS OF ${fmtTs(data.fetched_at)} UTC${_alpacaLive ? " · ● LIVE 10s" : ""}`;
