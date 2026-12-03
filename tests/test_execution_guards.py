@@ -64,6 +64,12 @@ def _manager():
 def test_duplicate_bracket_skipped_in_same_run(tmp_path):
     mgr = _manager()
     first, dupe, other = _order(), _order(), _order(ticker="NVDA", entry=180.0, sl=175.0, tp=190.0)
+    # Fresh staged_at: the fixture default (2026-12-01) ages past the
+    # signal-age guard as wall-clock time passes, which made this test
+    # fail on the untouched tree from 2026-12-03 onward.
+    fresh = datetime.now(timezone.utc).isoformat()
+    for o in (first, dupe, other):
+        o.staged_at = fresh
     out = tmp_path / "staged.json"
     results = mgr.stage_bracket_orders([first, dupe, other], dry_run=True, output_file=out)
     assert [o.status for o in results] == ["SIMULATED", "SKIPPED_DUPLICATE", "SIMULATED"]
@@ -72,8 +78,10 @@ def test_duplicate_bracket_skipped_in_same_run(tmp_path):
 def test_opposite_side_same_symbol_is_not_a_duplicate(tmp_path):
     mgr = _manager()
     buy, sell = _order(action="BUY"), _order(action="SELL", entry=500.0, sl=505.0, tp=490.0)
+    fresh = datetime.now(timezone.utc).isoformat()
+    buy.staged_at = sell.staged_at = fresh
     results = mgr.stage_bracket_orders([buy, sell], dry_run=True, output_file=tmp_path / "s.json")
-    assert results[1].status != "SKIPPED_DUPLICATE"
+    assert [o.status for o in results] == ["SIMULATED", "SIMULATED"]
 
 
 def test_client_order_id_is_deterministic():
@@ -242,3 +250,92 @@ def test_bracket_tif_defaults_to_gtc(monkeypatch):
     # Explicit override still honoured.
     monkeypatch.setenv("ALPACA_ORDER_TIF", "day")
     assert AlpacaConfig().order_tif == "day"
+
+
+# ------------------------------------------------------------------
+# Buying-power guard (added after run #10, 2026-12-02): sizing had
+# approved a EURUSD/FXE bracket whose $355,409 cost basis exceeded
+# the account's $239,371 buying power; Alpaca rejected it (40310000)
+# and the trade silently stayed a paper staged order. Staging now
+# scales the share quantity down to fit live buying power.
+# ------------------------------------------------------------------
+
+from types import SimpleNamespace
+
+
+class _BPClient:
+    """Fake Alpaca client with a configurable buying power."""
+
+    def __init__(self, buying_power):
+        self._bp = buying_power
+        self.submitted = []
+
+    def get_account(self):
+        return SimpleNamespace(buying_power=self._bp)
+
+    def submit_order(self, order_data=None):
+        self.submitted.append(order_data)
+        return SimpleNamespace(id="bp-order-1")
+
+
+_NOW_BP = datetime(2026, 12, 2, 14, 23, tzinfo=timezone.utc)
+
+
+def _fxe_order():
+    # Run #10's approved EURUSD setup, verbatim.
+    o = _order(ticker="EURUSD", qty=327589.16, entry=1.08448, sl=1.08140, tp=1.09064)
+    o.dollar_risk = 1009.44
+    o.staged_at = "2026-12-02T14:00:00+00:00"
+    return o
+
+
+def _qqq_order():
+    o = _order(ticker="QQQ", qty=77.0, entry=670.005, sl=657.04608, tp=695.92285)
+    o.staged_at = "2026-12-02T14:00:00+00:00"
+    return o
+
+
+def test_buying_power_scales_oversized_proxy_bracket():
+    mgr = _manager()
+    client = _BPClient("239370.68")  # run #10's live buying power
+    mgr.alpaca_client = client
+    res = mgr.stage_alpaca_bracket_order(_fxe_order(), proxy_price=97.14, now_utc=_NOW_BP)
+    assert res["status"] == "SUBMITTED"
+    assert res["buying_power_scaled"] is True
+    requested = res["requested_broker_qty"]
+    fitted = int(res["payload"]["qty"])
+    assert 1 <= fitted < requested
+    assert fitted * res["payload"]["limit_price"] <= 239370.68
+    # The deterministic client order id carries the SCALED quantity.
+    assert f"-{fitted}-" in res["payload"]["client_order_id"]
+
+
+def test_buying_power_leaves_fitting_bracket_untouched():
+    mgr = _manager()
+    mgr.alpaca_client = _BPClient("10000000.00")
+    res = mgr.stage_alpaca_bracket_order(_qqq_order(), now_utc=_NOW_BP)
+    assert res["status"] == "SUBMITTED"
+    assert res["payload"]["qty"] == 77
+    assert "buying_power_scaled" not in res
+
+
+def test_buying_power_rejects_when_not_one_share_fits():
+    mgr = _manager()
+    client = _BPClient("10.00")
+    mgr.alpaca_client = client
+    res = mgr.stage_alpaca_bracket_order(_qqq_order(), now_utc=_NOW_BP)
+    assert res["status"] == "REJECTED"
+    assert "Insufficient buying power" in res["reason"]
+    assert client.submitted == []
+
+
+def test_buying_power_fetch_failure_fails_open():
+    class _DownClient(_BPClient):
+        def get_account(self):
+            raise RuntimeError("api down")
+
+    mgr = _manager()
+    mgr.alpaca_client = _DownClient("0")
+    res = mgr.stage_alpaca_bracket_order(_qqq_order(), now_utc=_NOW_BP)
+    assert res["status"] == "SUBMITTED"
+    assert res["payload"]["qty"] == 77

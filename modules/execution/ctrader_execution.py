@@ -200,6 +200,7 @@ class CTraderExecutionDesk:
             for order in orders:
                 results.append(self._record(order, "SIMULATED", reason="dry run"))
             self._write(results, output_path)
+            self._print_records(results)
             return results
 
         quote = None
@@ -258,8 +259,21 @@ class CTraderExecutionDesk:
                         pass
 
         self._write(results, output_path)
+        self._print_records(results)
         print(f"[cTrader Staging] {len(results)} order records written.", flush=True)
         return results
+
+    @staticmethod
+    def _print_records(results: List[Dict[str, Any]]) -> None:
+        # One line per order in the run log. Before this, a record's
+        # status and reason existed only in staged_ctrader_orders.json
+        # inside the CI workspace, so a run that submitted 0 orders
+        # (2026-12-02, run #10) left no trace of why each one failed.
+        for r in results:
+            line = f"[cTrader Staging] {r.get('ticker')} {r.get('side')}: {r.get('status')}"
+            if r.get("reason"):
+                line += f" — {r['reason']}"
+            print(line, flush=True)
 
     def _record(self, order: SizedTradeOrder, status: str, **kw: Any) -> Dict[str, Any]:
         rec: Dict[str, Any] = {

@@ -417,6 +417,33 @@ class RiskAndOrderManager:
         }
         return mapping.get((tif_str or "day").lower().strip(), TimeInForce.DAY)
 
+    def _fetch_buying_power(self) -> Optional[float]:
+        """Live Alpaca buying power, or None when unavailable.
+
+        Any failure (no client, API error, unparseable value) returns
+        None and the caller proceeds unscaled — the broker remains
+        the final check, exactly as before the buying-power guard
+        existed.
+        """
+        client = getattr(self, "alpaca_client", None)
+        if client is None:
+            return None
+        try:
+            account = client.get_account()
+        except Exception:
+            return None
+        if isinstance(account, dict):
+            raw = account.get("buying_power")
+        else:
+            raw = getattr(account, "buying_power", None)
+        # Only a real numeric/string value counts as buying power —
+        # anything else (a mock, an ORM object, a missing field) is
+        # "unavailable", never a number invented by float() coercion.
+        if not isinstance(raw, (int, float, str)):
+            return None
+        value = self._safe_finite_float(raw)
+        return value if value is not None and value > 0.0 else None
+
     def stage_alpaca_bracket_order(
         self,
         order: SizedTradeOrder,
@@ -624,7 +651,50 @@ class RiskAndOrderManager:
                 "payload": None,
             }
 
-        # 5. Build alpaca-py OrderClass.BRACKET request
+        # 5. Buying-power guard. Sizing approves trades against the
+        # desk's own leverage caps, but the broker's live buying power
+        # is the binding constraint — on 2026-12-02 (run #10) the
+        # EURUSD/FXE bracket needed $355,409 of cost basis against
+        # $239,371 of buying power and Alpaca rejected it (40310000)
+        # after sizing had approved it. Scale the share quantity down
+        # to fit instead: the bracket levels (and therefore the R:R)
+        # are unchanged; only the size — and the dollar risk — shrink.
+        # Buying power is fetched fresh for every order, so brackets
+        # staged earlier in the same run are already reflected in it.
+        bp_requested_qty: Optional[int] = None
+        if not dry_run and self.alpaca_client is not None and limit_price > 0:
+            buying_power = self._fetch_buying_power()
+            if buying_power is not None:
+                cost_basis = broker_qty * limit_price
+                if cost_basis > buying_power:
+                    fitted_qty = int(math.floor(buying_power * 0.99 / limit_price))
+                    if fitted_qty < 1:
+                        order.status = "REJECTED"
+                        return {
+                            "ticker": order.ticker,
+                            "broker_symbol": broker_sym,
+                            "status": "REJECTED",
+                            "reason": (
+                                f"Insufficient buying power: bracket cost basis "
+                                f"${cost_basis:,.2f} exceeds available buying power "
+                                f"${buying_power:,.2f} and not even 1 share fits"
+                            ),
+                            "payload": None,
+                        }
+                    bp_requested_qty = broker_qty
+                    broker_qty = fitted_qty
+                    print(
+                        f"[09:25 Order Staging] Scaled {broker_sym} qty {bp_requested_qty} -> {broker_qty} "
+                        f"to fit buying power (${cost_basis:,.2f} needed vs ${buying_power:,.2f} available); "
+                        f"dollar risk scales down proportionally."
+                    )
+        scale_note: Dict[str, Any] = (
+            {"buying_power_scaled": True, "requested_broker_qty": bp_requested_qty}
+            if bp_requested_qty is not None
+            else {}
+        )
+
+        # 6. Build alpaca-py OrderClass.BRACKET request
         from alpaca.trading.requests import LimitOrderRequest, MarketOrderRequest, TakeProfitRequest, StopLossRequest
         from alpaca.trading.enums import OrderSide, OrderClass
 
@@ -689,6 +759,7 @@ class RiskAndOrderManager:
                 "broker_order_id": order.broker_order_id,
                 "payload": payload,
                 "request": req,
+                **scale_note,
             }
         except Exception as e:
             print(f"[09:25 Order Staging] Notice staging on Alpaca ({e}). Kept as paper staged order.")
@@ -700,6 +771,7 @@ class RiskAndOrderManager:
                 "error": str(e),
                 "payload": payload,
                 "request": req,
+                **scale_note,
             }
 
     def stage_bracket_orders(

@@ -236,3 +236,38 @@ def test_sweep_cancels_only_stale_desk_entries():
     assert len(trade.cancelled) == 1
     orig, order_id, _new_id = trade.cancelled[0]
     assert orig.startswith("matd-") and order_id == "7001"
+
+
+# ------------------------------------------------------------------
+# Per-order log lines (added after run #10, 2026-12-02): the run
+# submitted 0/3 blueprints but the log showed no reason for any of
+# them — the records existed only in the CI workspace's JSON file.
+# stage_orders now prints one line per order with its status/reason.
+# ------------------------------------------------------------------
+
+
+def test_stage_orders_prints_per_order_outcomes(tmp_path, capsys):
+    trade = FakeTradeSession()
+    desk = make_desk(trade)
+    orders = [
+        make_order(),
+        make_order(ticker="QQQ", qty=10.0, entry=670.0, sl=657.0, tp=696.0),
+    ]
+    recs = desk.stage_orders(orders, now_utc=NOW, output_path=tmp_path / "out.json")
+    assert [r["status"] for r in recs] == ["SUBMITTED", "UNSUPPORTED"]
+    out = capsys.readouterr().out
+    assert "[cTrader Staging] XAUUSD BUY: SUBMITTED" in out
+    assert "[cTrader Staging] QQQ BUY: UNSUPPORTED" in out
+
+
+def test_stage_orders_prints_rejection_reason(tmp_path, capsys):
+    class RejectingTrade(FakeTradeSession):
+        def new_order_single(self, fields, cl_ord_id):
+            self.sent.append((fields, cl_ord_id))
+            return [("35", "8"), ("11", cl_ord_id), ("37", "9002"), ("39", "8"), ("58", "Invalid quantity")]
+
+    desk = make_desk(RejectingTrade())
+    (rec,) = desk.stage_orders([make_order()], now_utc=NOW, output_path=tmp_path / "out.json")
+    assert rec["status"] == "REJECTED" and rec["reason"] == "Invalid quantity"
+    out = capsys.readouterr().out
+    assert "[cTrader Staging] XAUUSD BUY: REJECTED — Invalid quantity" in out
