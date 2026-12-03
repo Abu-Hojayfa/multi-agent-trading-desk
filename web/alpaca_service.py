@@ -139,6 +139,208 @@ def _order_risk(order: Dict[str, Any], stop: Optional[float], equity: Optional[f
     return risk, pct
 
 
+def _leg_exit_reason(leg: Dict[str, Any]) -> str:
+    """Why a filled bracket leg closed its trade."""
+    if leg.get("stop_price") is not None or str(leg.get("type") or "").upper() in (
+        "STOP",
+        "STOP_LIMIT",
+        "TRAILING_STOP",
+    ):
+        return "Stop"
+    return "Take profit"
+
+
+def _extract_fills(orders: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Every fill in the serialized orders, oldest first.
+
+    A fill is a filled parent order or a filled bracket leg (legs carry
+    their own filled_qty / filled_avg_price). Legs have no timestamp of
+    their own in the serializer, so a leg inherits its parent's fill
+    time and sorts after the parent itself. Unfilled orders and dead
+    legs (EXPIRED / CANCELED with zero filled qty) contribute nothing.
+    """
+    fills: List[Dict[str, Any]] = []
+    for order in orders or []:
+        filled_qty = order.get("filled_qty") or 0
+        filled_price = order.get("filled_avg_price")
+        when = order.get("filled_at") or order.get("submitted_at")
+        if filled_qty > 0 and filled_price is not None:
+            fills.append(
+                {
+                    "symbol": order.get("symbol"),
+                    "side": order.get("side"),
+                    "qty": float(filled_qty),
+                    "price": float(filled_price),
+                    "time": when,
+                    "is_leg": False,
+                    "exit_reason": None,
+                }
+            )
+        for leg in order.get("legs") or []:
+            leg_qty = leg.get("filled_qty") or 0
+            leg_price = leg.get("filled_avg_price")
+            if leg_qty > 0 and leg_price is not None:
+                fills.append(
+                    {
+                        "symbol": leg.get("symbol") or order.get("symbol"),
+                        "side": leg.get("side"),
+                        "qty": float(leg_qty),
+                        "price": float(leg_price),
+                        "time": when,
+                        "is_leg": True,
+                        "exit_reason": _leg_exit_reason(leg),
+                    }
+                )
+    fills.sort(key=lambda f: (f["time"] or "", 1 if f["is_leg"] else 0))
+    return fills
+
+
+def build_trade_history(
+    orders: List[Dict[str, Any]], positions: List[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """Group fills into clean round-trip trades via FIFO lot matching.
+
+    Per symbol, a fill that opens or adds in its own direction starts a
+    lot; an opposite-direction fill closes lots oldest-first (partial
+    closes split lots). All lots closed by the same exit fill merge
+    into one trade with a quantity-weighted entry price — one row per
+    round trip, the way a trader reads a blotter. Remaining lots merge
+    per symbol/side into open trades whose unrealized P&L is marked to
+    the live position's current price (null when no live position
+    agrees — never an invented price).
+    """
+    lots: Dict[str, List[Dict[str, Any]]] = {}
+    closed: List[Dict[str, Any]] = []
+
+    for fill in _extract_fills(orders):
+        symbol, side = fill["symbol"], fill["side"]
+        if not symbol or side not in ("BUY", "SELL") or fill["qty"] <= 0:
+            continue
+        queue = lots.setdefault(symbol, [])
+        remaining = fill["qty"]
+        closing_side = "SHORT" if side == "BUY" else "LONG"
+        closed_lots: List[Any] = []
+        while remaining > 1e-9 and queue and queue[0]["side"] == closing_side:
+            lot = queue[0]
+            take = min(lot["qty"], remaining)
+            lot["qty"] -= take
+            remaining -= take
+            closed_lots.append((lot, take))
+            if lot["qty"] <= 1e-9:
+                queue.pop(0)
+        if closed_lots:
+            total_closed = sum(take for _, take in closed_lots)
+            weighted_entry = (
+                sum(lot["entry_price"] * take for lot, take in closed_lots) / total_closed
+            )
+            if closing_side == "LONG":
+                realized = sum(
+                    (fill["price"] - lot["entry_price"]) * take for lot, take in closed_lots
+                )
+            else:
+                realized = sum(
+                    (lot["entry_price"] - fill["price"]) * take for lot, take in closed_lots
+                )
+            closed.append(
+                {
+                    "symbol": symbol,
+                    "side": closing_side,
+                    "qty": round(total_closed, 6),
+                    "entry_price": round(weighted_entry, 6),
+                    "entry_time": min(
+                        (lot["entry_time"] for lot, _ in closed_lots if lot["entry_time"]),
+                        default=None,
+                    ),
+                    "exit_price": fill["price"],
+                    "exit_time": fill["time"],
+                    "status": "closed",
+                    "realized_pl": round(realized, 2),
+                    "unrealized_pl": None,
+                    "exit_reason": fill["exit_reason"] or "Manual",
+                }
+            )
+        if remaining > 1e-9:
+            queue.append(
+                {
+                    "side": "LONG" if side == "BUY" else "SHORT",
+                    "qty": remaining,
+                    "entry_price": fill["price"],
+                    "entry_time": fill["time"],
+                }
+            )
+
+    pos_by_symbol = {p.get("symbol"): p for p in (positions or [])}
+    open_groups: Dict[Any, Dict[str, Any]] = {}
+    for symbol, queue in lots.items():
+        for lot in queue:
+            if lot["qty"] <= 1e-9:
+                continue
+            group = open_groups.setdefault(
+                (symbol, lot["side"]),
+                {"symbol": symbol, "side": lot["side"], "qty": 0.0, "_wsum": 0.0, "entry_time": None},
+            )
+            group["qty"] += lot["qty"]
+            group["_wsum"] += lot["entry_price"] * lot["qty"]
+            if lot["entry_time"] and (
+                group["entry_time"] is None or lot["entry_time"] < group["entry_time"]
+            ):
+                group["entry_time"] = lot["entry_time"]
+
+    open_trades: List[Dict[str, Any]] = []
+    for group in open_groups.values():
+        entry_price = group["_wsum"] / group["qty"]
+        unrealized = None
+        pos = pos_by_symbol.get(group["symbol"])
+        if pos is not None and pos.get("current_price") is not None:
+            pos_qty = pos.get("qty") or 0
+            pos_side = "LONG" if pos_qty > 0 else ("SHORT" if pos_qty < 0 else None)
+            if pos_side == group["side"]:
+                current = float(pos["current_price"])
+                if group["side"] == "LONG":
+                    unrealized = round((current - entry_price) * group["qty"], 2)
+                else:
+                    unrealized = round((entry_price - current) * group["qty"], 2)
+        open_trades.append(
+            {
+                "symbol": group["symbol"],
+                "side": group["side"],
+                "qty": round(group["qty"], 6),
+                "entry_price": round(entry_price, 6),
+                "entry_time": group["entry_time"],
+                "exit_price": None,
+                "exit_time": None,
+                "status": "open",
+                "realized_pl": None,
+                "unrealized_pl": unrealized,
+                "exit_reason": "—",
+            }
+        )
+
+    trades = closed + open_trades
+    trades.sort(key=lambda t: (t["exit_time"] or t["entry_time"] or ""), reverse=True)
+    unrealized_values = [t["unrealized_pl"] for t in open_trades if t["unrealized_pl"] is not None]
+    return {
+        "trades": trades,
+        "total_realized_pl": round(sum(t["realized_pl"] for t in closed), 2),
+        "total_unrealized_pl": (
+            round(sum(unrealized_values), 2)
+            if unrealized_values
+            else (None if open_trades else 0.0)
+        ),
+        "closed_count": len(closed),
+        "win_count": sum(1 for t in closed if t["realized_pl"] > 0),
+    }
+
+
+_EMPTY_TRADE_HISTORY: Dict[str, Any] = {
+    "trades": [],
+    "total_realized_pl": 0.0,
+    "total_unrealized_pl": None,
+    "closed_count": 0,
+    "win_count": 0,
+}
+
+
 def _fetch_core(client: Any) -> Dict[str, Any]:
     """Account + positions + orders + fills + clock (the fast-moving parts)."""
     cfg = get_config()
@@ -151,6 +353,7 @@ def _fetch_core(client: Any) -> Dict[str, Any]:
         "positions": [],
         "orders": [],
         "activities": [],
+        "trades": dict(_EMPTY_TRADE_HISTORY),
         "clock": None,
     }
 
@@ -397,6 +600,9 @@ def _fetch_core(client: Any) -> Dict[str, Any]:
         base["account"]["open_risk_dollars"] = total
         base["account"]["open_risk_pct"] = (total / equity * 100.0) if equity else None
 
+    # --- trade history: fills grouped into round trips (FIFO lots) ---
+    base["trades"] = build_trade_history(orders, base["positions"])
+
     # --- recent fills, derived from filled orders ---
     filled = [
         o
@@ -481,6 +687,7 @@ def fetch_snapshot(
             "positions": [],
             "orders": [],
             "activities": [],
+            "trades": dict(_EMPTY_TRADE_HISTORY),
             "history": None,
             "clock": None,
         }

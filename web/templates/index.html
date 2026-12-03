@@ -843,6 +843,23 @@
       </div>
     </section>
 
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Trade History</h2>
+        <span id="alpaca-trades-meta" class="panel-meta">—</span>
+      </div>
+      <div class="table-wrap">
+        <table class="tight">
+          <thead><tr>
+            <th>Symbol</th><th>Side</th>
+            <th class="num">Qty</th><th class="num">Entry</th><th class="num">Exit</th>
+            <th class="num">P&amp;L</th><th>Status / Exit</th>
+          </tr></thead>
+          <tbody id="alpaca-trades"><tr><td colspan="7" class="empty">—</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
     <div class="alpaca-cols">
       <div class="col">
         <section class="panel">
@@ -1787,6 +1804,8 @@
         bodyEl.innerHTML = `<div class="panel-body dim" style="line-height:1.7;max-width:900px;">${ALPACA_REASONS[data.reason] || ALPACA_REASONS.error}</div>`;
         $("alpaca-equity").innerHTML = `<div class="empty">—</div>`;
         $("alpaca-positions").innerHTML = `<tr><td colspan="11" class="empty">—</td></tr>`;
+        $("alpaca-trades").innerHTML = `<tr><td colspan="7" class="empty">—</td></tr>`;
+        $("alpaca-trades-meta").textContent = "—";
         $("alpaca-account").innerHTML = `<div class="empty">—</div>`;
         $("alpaca-clock").innerHTML = `<div class="empty">—</div>`;
         $("alpaca-fills").innerHTML = `<div class="empty">—</div>`;
@@ -1838,6 +1857,29 @@
           <td class="num ${p.risk_dollars == null ? "" : "down"}">${p.risk_dollars == null ? "—" : fmtMoney(p.risk_dollars, 0) + ` <span style="font-size:10.5px;">${fmtNum(p.risk_pct, 2)}%</span>`}</td>
         </tr>`).join("")
         : `<tr><td colspan="11" class="empty">NO OPEN POSITIONS — DESK STAGES BRACKETS FOR 09:25 ET; FILLS WILL APPEAR HERE</td></tr>`;
+
+      /* trade history — fills grouped into round trips server-side */
+      const th = data.trades || {};
+      const trades = th.trades || [];
+      const winRate = th.closed_count ? Math.round((Number(th.win_count) / Number(th.closed_count)) * 100) : null;
+      $("alpaca-trades-meta").textContent = trades.length
+        ? `REALIZED ${fmtMoney(th.total_realized_pl)} · OPEN ${th.total_unrealized_pl == null ? "—" : fmtMoney(th.total_unrealized_pl)} · ${th.closed_count} CLOSED · WIN RATE ${winRate == null ? "—" : winRate + "%"}`
+        : "—";
+      $("alpaca-trades").innerHTML = trades.length ? trades.map((t) => {
+        const isOpen = t.status === "open";
+        const pl = isOpen ? t.unrealized_pl : t.realized_pl;
+        return `
+        <tr>
+          <td class="tkr">${esc(t.symbol)}<div class="faint mono" style="font-size:9.5px;font-weight:400;">IN ${fmtTs(t.entry_time)}</div></td>
+          <td>${t.side === "SHORT" ? '<span class="tag tag-sell">SHORT</span>' : '<span class="tag tag-buy">LONG</span>'}</td>
+          <td class="num">${fmtNum(t.qty, 4)}</td>
+          <td class="num">${fmtPrice(t.entry_price, t.symbol)}</td>
+          <td class="num">${isOpen ? "—" : fmtPrice(t.exit_price, t.symbol)}</td>
+          <td class="num ${pl == null ? "" : Number(pl) >= 0 ? "up" : "down"}">${pl == null ? "—" : fmtMoney(pl)}</td>
+          <td>${isOpen ? '<span class="tag tag-amber">OPEN</span>' : `${esc(t.exit_reason || "")}<div class="faint mono" style="font-size:9.5px;">OUT ${fmtTs(t.exit_time)}</div>`}</td>
+        </tr>`;
+      }).join("")
+        : `<tr><td colspan="7" class="empty">NO TRADES YET — FILLED ORDERS WILL BE GROUPED INTO ROUND TRIPS HERE</td></tr>`;
 
       /* account detail */
       const flag = (label, on, badWhenTrue = true) => `<div class="kv"><span class="kv-k">${label}</span><span class="kv-v ${on ? (badWhenTrue ? "down" : "up") : ""}">${on ? "YES" : "NO"}</span></div>`;
