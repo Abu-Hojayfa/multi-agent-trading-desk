@@ -34,8 +34,8 @@ def _mongo_uri(db_path: Optional[Path] = None) -> Optional[str]:
     if uri and not (uri.startswith("mongodb://") or uri.startswith("mongodb+srv://")):
         import logging as _log
         _log.getLogger(__name__).warning(
-            "MONGODB_URI does not start with 'mongodb://' or 'mongodb+srv://' "
-            "(got: %.40r...). Falling back to SQLite.", uri
+            "MONGODB_URI does not start with 'mongodb://' or 'mongodb+srv://'. "
+            "Falling back to SQLite."
         )
         return None
     return uri or None

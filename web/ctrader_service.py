@@ -39,6 +39,7 @@ Design rules (same as the other broker services):
 
 from __future__ import annotations
 
+import logging
 import os
 import socket
 import ssl
@@ -56,6 +57,8 @@ from web.ctrader_proto import OpenApiCommonMessages_pb2 as _common
 from web.ctrader_proto import OpenApiCommonModelMessages_pb2 as _common_model
 from web.ctrader_proto import OpenApiMessages_pb2 as _oa
 from web.ctrader_proto import OpenApiModelMessages_pb2 as _oam
+
+logger = logging.getLogger(__name__)
 
 CORE_TTL_SECONDS = 30.0
 
@@ -116,18 +119,31 @@ def build_auth_url() -> Optional[str]:
 
 def _mongo_collection():
     """The desk's MongoDB, or None when unavailable. Used only to
-    persist the rotated cTrader refresh token."""
-    uri = _env("MONGODB_URI") or _env("MONGO_URL")
-    if not uri:
-        return None
-    try:
-        from pymongo import MongoClient
+    persist the rotated cTrader refresh token.
 
-        client = MongoClient(uri, serverSelectionTimeoutMS=5000)
-        db_name = _env("MONGODB_DB")
-        db = client.get_database(db_name) if db_name else client.get_default_database()
-        return db["ctrader_auth"]
-    except Exception:
+    Deliberately reuses the ledger's Mongo helpers (web/ledger.py)
+    so this path inherits the exact behaviour the ledger runs in
+    production: the env URI is sanitized first (an accidental
+    leading "MONGODB_URI="/"MONGO_URL=" prefix and surrounding
+    quotes are stripped, the scheme is validated) and the database
+    resolves via get_default_database(default="trading_desk"), so a
+    URI without a database name still works when MONGODB_DB is
+    unset. The import is lazy — ledger imports only config.settings
+    at module level, but keeping it inside the call also matches the
+    lazy pymongo import this function has always used and keeps
+    this module importable on its own. Only the exception TYPE is
+    logged on failure: never the URI or any credential."""
+    try:
+        from web.ledger import _mongo_db, _mongo_uri
+
+        if _mongo_uri() is None:
+            return None
+        return _mongo_db()["ctrader_auth"]
+    except Exception as exc:
+        logger.warning(
+            "cTrader refresh-token store unavailable: MongoDB access failed (%s)",
+            type(exc).__name__,
+        )
         return None
 
 
@@ -154,7 +170,11 @@ def _save_refresh_token(token: str) -> bool:
             upsert=True,
         )
         return True
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            "cTrader refresh token could not be saved: MongoDB write failed (%s)",
+            type(exc).__name__,
+        )
         return False
 
 

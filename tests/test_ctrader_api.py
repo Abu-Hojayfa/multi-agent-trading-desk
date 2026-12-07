@@ -274,3 +274,180 @@ def test_callback_success_and_error(monkeypatch):
     denied = client.get("/ctrader/callback", params={"error": "access_denied"})
     assert denied.status_code == 400
     assert "Authorization declined" in denied.text
+
+
+# ---------------------------------------------------------------------------
+# Refresh-token persistence (MongoDB)
+#
+# Regression tests for the live failure where the OAuth callback said
+# "the token could not be saved — MongoDB is not reachable" on a server
+# whose ledger uses the same MongoDB fine. _mongo_collection() now
+# reuses the ledger's Mongo helpers: the env URI is sanitized (an
+# accidental leading "MONGODB_URI=" prefix / surrounding quotes are
+# stripped) and the database resolves with a "trading_desk" default
+# when the URI names none. MongoClient is faked at the pymongo module
+# (web.ledger._mongo_db imports it at call time) — no network.
+# ---------------------------------------------------------------------------
+
+import logging
+
+
+class _FakeCollection:
+    def __init__(self, db_name, name):
+        self.db_name = db_name
+        self.name = name
+        self.docs = {}
+
+    def find_one(self, query):
+        doc = self.docs.get(query.get("_id"))
+        return dict(doc) if doc else None
+
+    def update_one(self, query, update, upsert=False):
+        doc = self.docs.setdefault(query["_id"], {"_id": query["_id"]})
+        doc.update(update.get("$set", {}))
+        return object()
+
+
+class _FakeDatabase:
+    def __init__(self, name):
+        self.name = name
+        self.collections = {}
+
+    def __getitem__(self, coll_name):
+        return self.collections.setdefault(coll_name, _FakeCollection(self.name, coll_name))
+
+
+def _db_name_from_uri(uri):
+    rest = uri.split("://", 1)[1] if "://" in uri else uri
+    path = rest.split("/", 1)[1] if "/" in rest else ""
+    return path.split("?", 1)[0].strip() or None
+
+
+class _FakeMongoClient:
+    """Emulates the pymongo surface web.ledger._mongo_db relies on.
+    Databases/collections live on the class because the service builds
+    a fresh client per call, exactly like production."""
+
+    instances = []
+    databases = {}
+
+    def __init__(self, uri, **kwargs):
+        self.uri = uri
+        self.kwargs = kwargs
+        self.default_calls = []
+        type(self).instances.append(self)
+
+    def _db(self, name):
+        return type(self).databases.setdefault(name, _FakeDatabase(name))
+
+    def __getitem__(self, name):
+        return self._db(name)
+
+    def get_database(self, name):
+        return self._db(name)
+
+    def get_default_database(self, default=None):
+        self.default_calls.append(default)
+        name = _db_name_from_uri(self.uri)
+        if name:
+            return self._db(name)
+        if default:
+            return self._db(default)
+        raise ValueError("No default database defined")
+
+
+@pytest.fixture
+def _fake_mongo(monkeypatch):
+    _FakeMongoClient.instances = []
+    _FakeMongoClient.databases = {}
+    monkeypatch.setattr("pymongo.MongoClient", _FakeMongoClient)
+    monkeypatch.delenv("MONGODB_URI", raising=False)
+    monkeypatch.delenv("MONGO_URL", raising=False)
+    monkeypatch.delenv("MONGODB_DB", raising=False)
+    monkeypatch.delenv("CTRADER_REFRESH_TOKEN", raising=False)
+    return _FakeMongoClient
+
+
+def test_mongo_collection_strips_accidental_key_prefix(monkeypatch, _fake_mongo):
+    # The Railway paste accident the ledger already survives: the env
+    # value itself carries the "MONGODB_URI=" key name.
+    monkeypatch.setenv(
+        "MONGODB_URI", "MONGODB_URI=mongodb://user:pass@mongo.example:27017/trading_desk"
+    )
+    coll = ctrader_service._mongo_collection()
+    assert coll is not None
+    assert coll.name == "ctrader_auth"
+    assert coll.db_name == "trading_desk"
+    (client,) = _FakeMongoClient.instances
+    # MongoClient received the cleaned URI, prefix gone.
+    assert client.uri == "mongodb://user:pass@mongo.example:27017/trading_desk"
+
+
+def test_mongo_collection_defaults_db_when_uri_has_none(monkeypatch, _fake_mongo):
+    # Old code called get_default_database() with no fallback and
+    # raised here, so _mongo_collection() returned None.
+    monkeypatch.setenv("MONGODB_URI", "mongodb://mongo.example:27017")
+    coll = ctrader_service._mongo_collection()
+    assert coll is not None
+    assert coll.name == "ctrader_auth"
+    assert coll.db_name == "trading_desk"
+    (client,) = _FakeMongoClient.instances
+    assert client.default_calls == ["trading_desk"]
+
+
+def test_mongo_collection_none_and_save_false_when_client_raises(monkeypatch, _fake_mongo):
+    class _BoomClient:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("cannot connect")
+
+    monkeypatch.setattr("pymongo.MongoClient", _BoomClient)
+    monkeypatch.setenv("MONGODB_URI", "mongodb://mongo.example:27017/trading_desk")
+    assert ctrader_service._mongo_collection() is None
+    assert ctrader_service._save_refresh_token("tok") is False
+
+
+def test_mongo_failure_logs_exception_type_not_uri(monkeypatch, _fake_mongo, caplog):
+    class _BoomClient:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("cannot connect")
+
+    monkeypatch.setattr("pymongo.MongoClient", _BoomClient)
+    monkeypatch.setenv("MONGODB_URI", "mongodb://user:pass@mongo.example:27017/trading_desk")
+    with caplog.at_level(logging.WARNING, logger="web.ctrader_service"):
+        assert ctrader_service._mongo_collection() is None
+    assert "RuntimeError" in caplog.text
+    assert "mongo.example" not in caplog.text
+    assert "user:pass" not in caplog.text
+
+
+def test_save_false_and_load_falls_back_when_collection_io_raises(monkeypatch, _fake_mongo):
+    monkeypatch.setenv("MONGODB_URI", "mongodb://mongo.example:27017/trading_desk")
+    coll = ctrader_service._mongo_collection()
+    assert coll is not None
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("io failed")
+
+    # The fake's databases are class-level, so this is the same
+    # collection object _save/_load will resolve on their own calls.
+    monkeypatch.setattr(coll, "update_one", _boom)
+    monkeypatch.setattr(coll, "find_one", _boom)
+    assert ctrader_service._save_refresh_token("tok") is False
+    monkeypatch.setenv("CTRADER_REFRESH_TOKEN", "seed-token")
+    assert ctrader_service._load_refresh_token() == "seed-token"
+
+
+def test_mongo_collection_none_without_uri(monkeypatch, _fake_mongo):
+    assert ctrader_service._mongo_collection() is None
+    assert ctrader_service._save_refresh_token("tok") is False
+    assert ctrader_service._load_refresh_token() is None
+
+
+def test_refresh_token_round_trip_via_mongo(monkeypatch, _fake_mongo):
+    # SRV URI with no database name: also exercises the default-db
+    # resolution on the save/load path itself.
+    monkeypatch.setenv(
+        "MONGODB_URI", "mongodb+srv://user:pass@cluster.example.net/?retryWrites=true"
+    )
+    assert ctrader_service._save_refresh_token("rotated-token") is True
+    assert ctrader_service._load_refresh_token() == "rotated-token"
