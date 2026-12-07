@@ -461,15 +461,21 @@ def run_overnight_pipeline(
 
     # Mirror the same blueprints onto the cTrader demo via the
     # Open API (real spot instruments instead of ETF proxies).
-    # No-op when the Open API app is not configured/authorized.
+    # When the Open API app is not configured/authorized the desk is
+    # off — and says so, with the reason, instead of skipping in
+    # silence (a silent skip hid a dead cTrader path for days).
     try:
         from modules.execution.ctrader_execution import CTraderExecutionDesk
 
         cdesk = CTraderExecutionDesk()
-        if cdesk.configured():
+        c_ok, c_why = cdesk.configuration_status()
+        if c_ok:
+            print(f"[cTrader Staging] configured: {c_why}", flush=True)
             c_results = cdesk.stage_orders(sized_trades, dry_run=dry_run)
             submitted = sum(1 for r in c_results if r["status"] == "SUBMITTED")
             print(f"[cTrader Staging] {submitted}/{len(c_results)} blueprints submitted to the cTrader demo.", flush=True)
+        else:
+            print(f"[cTrader Staging] NOT CONFIGURED: {c_why}", flush=True)
     except Exception as exc:
         print(f"[cTrader Staging] skipped: {exc}", flush=True)
 

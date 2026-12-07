@@ -39,11 +39,16 @@ import json
 import math
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from config.settings import get_config
 from modules.execution.risk_and_order import SizedTradeOrder
-from web.ctrader_service import _CTraderError, execution_configured, open_trading_session
+from web.ctrader_service import (
+    _CTraderError,
+    configuration_diagnosis,
+    execution_configured,
+    open_trading_session,
+)
 
 _SPOT_SYMBOLS = {"XAUUSD", "EURUSD", "BTCUSD", "USTEC", "US30"}
 
@@ -76,6 +81,14 @@ class CTraderExecutionDesk:
         if self._session_factory is not None:
             return True
         return execution_configured()
+
+    def configuration_status(self) -> Tuple[bool, str]:
+        """(configured, reason) — the reason names WHICH check
+        failed (app credentials vs token) so callers can print it
+        instead of skipping the desk silently."""
+        if self._session_factory is not None:
+            return True, "injected session factory (embedded/test session)"
+        return configuration_diagnosis()
 
     def _open(self):
         if self._session_factory is not None:
@@ -144,7 +157,14 @@ class CTraderExecutionDesk:
                 )
                 results.append(record)
             return results
-        except _CTraderError:
+        except _CTraderError as exc:
+            # Never fail silently: an unauthenticated/unreachable
+            # sweep leaves stale entries working with no trace in
+            # the run log unless the reason is printed here.
+            print(
+                f"[cTrader Expiry Sweep] session failed ({exc.reason}); no stale entries cancelled.",
+                flush=True,
+            )
             return []
         finally:
             if own_session and trade is not None:

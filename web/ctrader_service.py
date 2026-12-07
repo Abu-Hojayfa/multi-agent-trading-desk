@@ -48,7 +48,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlencode
 
 import requests
@@ -227,7 +227,17 @@ def get_access_token(force: bool = False) -> Optional[str]:
         return None
     data = _token_request({"grant_type": "refresh_token", "refresh_token": refresh})
     if data.get("refreshToken"):
-        _save_refresh_token(str(data["refreshToken"]))
+        if not _save_refresh_token(str(data["refreshToken"])):
+            # This refresh just invalidated the previous refresh
+            # token. If the rotated token is not persisted, every
+            # other process (the dashboard, the next pipeline run)
+            # is stranded holding a consumed token and fails auth
+            # until Connect is repeated — so a failed save must be
+            # loud, never silent. (The token value is never logged.)
+            logger.warning(
+                "cTrader refresh token rotated but the new token could NOT be persisted; "
+                "other processes will fail authentication until the token store is reachable"
+            )
     _token_cache["access"] = data.get("accessToken")
     _token_cache["expires_at"] = now + float(data.get("expiresIn") or 2628000) - 120
     return str(data["accessToken"])
@@ -445,6 +455,26 @@ def _authed_session(access_token: str):
         raise
 
 
+def _authed_session_resilient(access_token: str):
+    """_authed_session with one recovery attempt: when the session
+    layer rejects the token (auth_failed) but the HTTP token layer
+    believed it still valid — e.g. the cached access token was
+    revoked, or the session disagrees with the cache — force ONE
+    refresh (which re-reads the persisted refresh token) and retry
+    the session ONCE with the fresh token. Any other failure, a
+    failed refresh, or a refresh that returns the same token is
+    propagated unchanged."""
+    try:
+        return _authed_session(access_token)
+    except _CTraderError as exc:
+        if exc.reason != "auth_failed":
+            raise
+        fresh = get_access_token(force=True)
+        if not fresh or fresh == access_token:
+            raise
+        return _authed_session(fresh)
+
+
 def list_accounts(access_token: str) -> List[Dict[str, Any]]:
     """Accounts visible to a fresh access token (callback page)."""
     cfg = _config()
@@ -464,16 +494,63 @@ def list_accounts(access_token: str) -> List[Dict[str, Any]]:
 # Trading session (execution desk)
 # ---------------------------------------------------------------------------
 
+def _token_store_label(coll: Any) -> str:
+    """'database.collection' label for the refresh-token store, for
+    diagnostics only — never the token value, never the URI."""
+    if coll is None:
+        return "MongoDB ctrader_auth (store unreachable)"
+    database = getattr(coll, "database", None)
+    db_name = getattr(database, "name", None) or getattr(coll, "db_name", None) or "?"
+    return f"{db_name}.{getattr(coll, 'name', 'ctrader_auth')}"
+
+
+def configuration_diagnosis() -> Tuple[bool, str]:
+    """(configured, human-readable reason) for the Open API setup.
+
+    Names exactly which check fails — app credentials vs token —
+    so a pipeline run can print WHY the cTrader desk is off instead
+    of skipping it silently. Mirrors execution_configured(); the
+    token value is never included."""
+    cfg = _config()
+    if not cfg["client_id"]:
+        return False, "CTRADER_CLIENT_ID is not set (Open API app credentials missing)"
+    if not cfg["client_secret"]:
+        return False, "CTRADER_CLIENT_SECRET is not set (Open API app credentials incomplete)"
+    if _env("CTRADER_ACCESS_TOKEN"):
+        return True, "app credentials set; direct access token from CTRADER_ACCESS_TOKEN"
+    coll = _mongo_collection()
+    if coll is not None:
+        try:
+            doc = coll.find_one({"_id": "refresh_token"})
+        except Exception:
+            doc = None
+        if doc and doc.get("token"):
+            return True, f"app credentials set; refresh token persisted in {_token_store_label(coll)}"
+    if _env("CTRADER_REFRESH_TOKEN"):
+        return True, "app credentials set; refresh token from the CTRADER_REFRESH_TOKEN env seed"
+    if coll is None:
+        return False, (
+            "no refresh token available: the MongoDB token store is unreachable "
+            "and no CTRADER_REFRESH_TOKEN seed is set — complete the one-time Connect approval"
+        )
+    return False, (
+        f"no refresh token in {_token_store_label(coll)} and no CTRADER_REFRESH_TOKEN seed — "
+        "complete the one-time Connect approval"
+    )
+
+
 def execution_configured() -> bool:
     """True when the Open API app credentials exist AND an authorized
     token is available (env seed / direct token / a refresh token in
     MongoDB from the dashboard Connect flow)."""
-    cfg = _config()
-    if not cfg["client_id"] or not cfg["client_secret"]:
-        return False
-    if _env("CTRADER_ACCESS_TOKEN"):
-        return True
-    return _load_refresh_token() is not None
+    return configuration_diagnosis()[0]
+
+
+# Symbols the execution desk can stage (mirrors _SPOT_SYMBOLS in
+# modules/execution/ctrader_execution.py, which imports this module
+# and so cannot be imported from here). Full symbol detail is only
+# ever fetched for these — see TradingSession.symbols().
+DESK_SPOT_SYMBOLS = frozenset({"XAUUSD", "EURUSD", "BTCUSD", "USTEC", "US30"})
 
 
 class TradingSession:
@@ -490,12 +567,28 @@ class TradingSession:
     def close(self) -> None:
         self._s.close()
 
-    def symbols(self) -> Dict[str, Dict[str, Any]]:
+    def symbols(self, only: Optional[Iterable[str]] = None) -> Dict[str, Dict[str, Any]]:
+        """The account's symbol table (light list for every symbol).
+
+        Full detail (digits, volume steps) is fetched ONLY for the
+        symbols the desk can stage (`only`, defaulting to
+        DESK_SPOT_SYMBOLS): the account lists 1000+ symbols, so a
+        detail call per symbol is slow and failure-prone. Worse, a
+        failed detail call used to leave a GUESSED digit count (2)
+        behind, and spots() then rescaled that symbol's quotes by
+        the wrong power of ten — in run #16 BTCUSD's mid read
+        ~1000x high and tripped the entry-drift guard as
+        SKIPPED_STALE. Now a symbol whose detail did not arrive
+        simply has no digits entry, and spots() reports its quotes
+        as unavailable instead of inventing a scale."""
+        wanted = {str(n).upper() for n in (only if only is not None else DESK_SPOT_SYMBOLS)}
         out: Dict[str, Dict[str, Any]] = {}
         light = self._s.call(_oa.ProtoOASymbolsListReq(ctidTraderAccountId=self.ctid)).symbol
         for ls in light:
             out[ls.symbolName] = {"id": ls.symbolId}
         for name, info in out.items():
+            if name.upper() not in wanted:
+                continue
             try:
                 detail = self._s.call(_oa.ProtoOASymbolByIdReq(ctidTraderAccountId=self.ctid, symbolId=[info["id"]]))
                 for sym in detail.symbol:
@@ -509,14 +602,22 @@ class TradingSession:
                         }
                     )
             except _CTraderError:
-                info.setdefault("digits", 2)
+                # Digits stay UNKNOWN on purpose — see docstring.
+                pass
         return out
 
     def spots(self, symbol_ids: List[int]) -> Dict[int, Tuple[Optional[float], Optional[float]]]:
         raw = self._s.get_spots(self.ctid, symbol_ids)
         out: Dict[int, Tuple[Optional[float], Optional[float]]] = {}
         for sid, (bid, ask) in raw.items():
-            scale = float(10 ** self._digits.get(sid, 2))
+            digits = self._digits.get(sid)
+            if digits is None:
+                # No trustworthy scale for this symbol (its detail
+                # fetch never landed): the quote is unavailable,
+                # never rescaled with a guessed power of ten.
+                out[sid] = (None, None)
+                continue
+            scale = float(10 ** digits)
             out[sid] = (bid / scale if bid else None, ask / scale if ask else None)
         return out
 
@@ -597,7 +698,7 @@ def open_trading_session() -> Optional[TradingSession]:
     token = get_access_token()
     if not token:
         return None
-    session, chosen, _accounts = _authed_session(token)
+    session, chosen, _accounts = _authed_session_resilient(token)
     return TradingSession(session, chosen.ctidTraderAccountId)
 
 
@@ -667,7 +768,7 @@ def fetch_snapshot(session_factory: Optional[Callable[[str], Any]] = None, acces
             is_live = bool(chosen.isLive)
             login = chosen.traderLogin
         else:
-            session, chosen, _accounts = _authed_session(token)
+            session, chosen, _accounts = _authed_session_resilient(token)
             ctid = chosen.ctidTraderAccountId
             is_live = bool(chosen.isLive)
             login = chosen.traderLogin

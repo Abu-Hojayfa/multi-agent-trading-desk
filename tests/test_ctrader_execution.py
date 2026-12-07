@@ -255,3 +255,79 @@ def test_stage_orders_prints_on_session_failure(tmp_path, capsys):
     assert rec["status"] == "REJECTED"
     out = capsys.readouterr().out
     assert "[cTrader Staging] XAUUSD BUY: REJECTED — Open API session: auth_failed" in out
+
+
+# ------------------------------------------------------------------
+# BTCUSD drift regression (run #16, 2026-12-07): BTCUSD was recorded
+# SKIPPED_STALE with "entry drift 99589.99%" because the live quote
+# had been rescaled ~1000x by a guessed digit count in
+# TradingSession (fixed there — see test_ctrader_api.py). At the desk
+# level the contract is: no quote (None) means the guards have
+# nothing to evaluate and the order stages; a genuinely absurd quote
+# still trips the drift guard — the guard itself is unchanged.
+# ------------------------------------------------------------------
+
+
+class BtcSession(FakeTradingSession):
+    def symbols(self):
+        out = super().symbols()
+        out["BTCUSD"] = {"id": 223, "digits": 5, "min_units": 0.01, "step_units": 0.01, "max_units": 100.0}
+        return out
+
+
+def _btc_order():
+    # Run #16's approved blueprint: entry 47,547.41, stop 45,398.65.
+    return make_order(ticker="BTCUSD", qty=0.4897, entry=47547.41, sl=45398.65, tp=51844.93)
+
+
+def test_stage_btcusd_submits_when_quote_unavailable(tmp_path):
+    session = BtcSession(spots={223: (None, None)})
+    (rec,) = desk(session).stage_orders([_btc_order()], now_utc=NOW, output_path=tmp_path / "s.json")
+    assert rec["status"] == "SUBMITTED"
+    assert session.placed[0]["volume_units"] == pytest.approx(0.48)  # floored to the 0.01 step
+
+
+def test_stage_btcusd_guard_still_fires_on_misscaled_quote(tmp_path):
+    # The mid the old rescale produced in run #16 (~1000x the real
+    # ~47,399.66): a ~99,590% drift. The guard must still reject a
+    # quote this far from the entry — it was never the guard that
+    # was wrong, it was the price fed to it.
+    session = BtcSession(spots={223: (47399660.0, 47400340.0)})
+    (rec,) = desk(session).stage_orders([_btc_order()], now_utc=NOW, output_path=tmp_path / "s.json")
+    assert rec["status"] == "SKIPPED_STALE"
+    assert "entry drift 99589.9" in rec["reason"]
+
+
+# ------------------------------------------------------------------
+# Configuration diagnosis: the desk reports WHICH check failed so
+# the pipeline can print "[cTrader Staging] NOT CONFIGURED: <reason>"
+# instead of skipping in silence. configured()'s contract (a plain
+# bool for existing callers) is unchanged.
+# ------------------------------------------------------------------
+
+
+def test_configuration_status_with_injected_factory():
+    ok, why = desk(FakeTradingSession()).configuration_status()
+    assert ok is True
+    assert why
+
+
+def test_configuration_status_delegates_to_service_diagnosis(monkeypatch):
+    monkeypatch.setattr(
+        ctrader_execution,
+        "configuration_diagnosis",
+        lambda: (False, "CTRADER_CLIENT_ID is not set (Open API app credentials missing)"),
+    )
+    ok, why = CTraderExecutionDesk().configuration_status()
+    assert ok is False
+    assert "CTRADER_CLIENT_ID" in why
+
+
+def test_sweep_prints_reason_on_session_failure(capsys):
+    def failing_factory():
+        raise ctrader_execution._CTraderError("auth_failed")
+
+    failing = CTraderExecutionDesk(session_factory=failing_factory)
+    assert failing.cancel_stale_entries(now_utc=NOW) == []
+    out = capsys.readouterr().out
+    assert "[cTrader Expiry Sweep] session failed (auth_failed)" in out

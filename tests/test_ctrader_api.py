@@ -451,3 +451,234 @@ def test_refresh_token_round_trip_via_mongo(monkeypatch, _fake_mongo):
     )
     assert ctrader_service._save_refresh_token("rotated-token") is True
     assert ctrader_service._load_refresh_token() == "rotated-token"
+
+
+# ---------------------------------------------------------------------------
+# TradingSession symbol digits (run #16 BTCUSD defect)
+#
+# TradingSession.symbols() used to fetch ProtoOASymbolById detail
+# for EVERY symbol on the account (1000+ on IC Markets) and, when a
+# detail call failed, defaulted that symbol's digits to 2. spots()
+# then rescaled the symbol's raw quotes by 10^2 regardless of the
+# true scale: BTCUSD (true digits 5) read ~1000x high, and the
+# execution desk's entry-drift guard recorded SKIPPED_STALE with
+# "entry drift 99589.99%". Now detail is fetched only for the desk's
+# tradable symbols, and a symbol whose detail never landed has NO
+# digits — its quotes are reported unavailable, never rescaled with
+# a guessed power of ten.
+# ---------------------------------------------------------------------------
+
+BTC_ID = 223
+
+
+class _FakeRawSession:
+    """_Session-level fake for TradingSession. BTCUSD's detail call
+    fails (its digits never land); raw spot ints are scaled by each
+    symbol's TRUE digits (BTCUSD 5, EURUSD 5, XAUUSD 2)."""
+
+    def __init__(self, btc_detail_ok=False):
+        self.detail_calls = []
+        self.closed = False
+        self._btc_detail_ok = btc_detail_ok
+
+    def call(self, req):
+        name = type(req).__name__
+        if name == "ProtoOASymbolsListReq":
+            return oa.ProtoOASymbolsListRes(
+                symbol=[
+                    oam.ProtoOALightSymbol(symbolId=41, symbolName="XAUUSD"),
+                    oam.ProtoOALightSymbol(symbolId=1, symbolName="EURUSD"),
+                    oam.ProtoOALightSymbol(symbolId=BTC_ID, symbolName="BTCUSD"),
+                    oam.ProtoOALightSymbol(symbolId=99, symbolName="GBPUSD"),
+                ]
+            )
+        if name == "ProtoOASymbolByIdReq":
+            sid = req.symbolId[0]
+            self.detail_calls.append(sid)
+            if sid == BTC_ID and not self._btc_detail_ok:
+                raise ctrader_service._CTraderError("error", code="SYMBOL_NOT_FOUND")
+            digits = {41: 2, 1: 5, BTC_ID: 5}[sid]
+            return oa.ProtoOASymbolByIdRes(
+                symbol=[
+                    oam.ProtoOASymbol(
+                        symbolId=sid,
+                        digits=digits,
+                        minVolume=100,
+                        stepVolume=100,
+                        maxVolume=100000000,
+                    )
+                ]
+            )
+        raise AssertionError(f"unexpected request {name}")
+
+    def get_spots(self, ctid, symbol_ids):
+        # BTC mid ~47,399.66 and EURUSD 1.08500/1.08520, at 5 digits.
+        raw = {BTC_ID: (4739966000, 4740034000), 1: (108500, 108520)}
+        return {sid: raw[sid] for sid in symbol_ids if sid in raw}
+
+    def close(self):
+        self.closed = True
+
+
+def test_trading_session_fetches_detail_only_for_desk_symbols():
+    raw = _FakeRawSession()
+    ts = ctrader_service.TradingSession(raw, CTID)
+    table = ts.symbols()
+    # GBPUSD (id 99) is listed but NOT a desk symbol: no detail call.
+    assert sorted(raw.detail_calls) == [1, 41, BTC_ID]
+    assert table["GBPUSD"] == {"id": 99}
+
+
+def test_trading_session_failed_detail_means_quote_unavailable_not_misscaled():
+    raw = _FakeRawSession()
+    ts = ctrader_service.TradingSession(raw, CTID)
+    table = ts.symbols()
+    assert "digits" not in table["BTCUSD"]  # detail failed: scale unknown
+    spots = ts.spots([BTC_ID, 1])
+    # Before the fix this was (47399660.0, 47400340.0) — the ~1000x
+    # quote behind run #16's "entry drift 99589.99%" SKIPPED_STALE.
+    assert spots[BTC_ID] == (None, None)
+    # Symbols whose detail landed still rescale exactly as before.
+    assert spots[1] == (1.085, 1.0852)
+
+
+def test_trading_session_btc_scales_correctly_when_detail_lands():
+    raw = _FakeRawSession(btc_detail_ok=True)
+    ts = ctrader_service.TradingSession(raw, CTID)
+    table = ts.symbols()
+    assert table["BTCUSD"]["digits"] == 5
+    assert ts.spots([BTC_ID])[BTC_ID] == (47399.66, 47400.34)
+
+
+# ---------------------------------------------------------------------------
+# Session auth recovery (dashboard frozen at auth_failed)
+#
+# The dashboard process caches the access token; when the protobuf
+# session rejected that cached token, fetch_snapshot failed with
+# auth_failed on every poll and get_snapshot kept serving the last
+# good snapshot forever — while a fresh process (the pipeline
+# runner) authenticated fine. A session-level auth failure now
+# forces ONE token refresh and ONE session retry.
+# ---------------------------------------------------------------------------
+
+
+def test_snapshot_session_auth_failure_forces_refresh_and_retries(monkeypatch):
+    attempts = []
+    token_calls = []
+
+    def fake_authed(token):
+        attempts.append(token)
+        if token == "stale-access":
+            raise ctrader_service._CTraderError("auth_failed", code="INVALID_TOKEN")
+        return _factory(token)
+
+    def fake_get_token(force=False):
+        token_calls.append(force)
+        return "fresh-access" if force else "stale-access"
+
+    monkeypatch.setattr(ctrader_service, "_authed_session", fake_authed)
+    monkeypatch.setattr(ctrader_service, "get_access_token", fake_get_token)
+    snap = ctrader_service.fetch_snapshot()
+    assert snap["available"] is True
+    assert attempts == ["stale-access", "fresh-access"]
+    assert token_calls == [False, True]  # cached first, then ONE forced refresh
+
+
+def test_snapshot_non_auth_session_failure_does_not_refresh(monkeypatch):
+    attempts = []
+    token_calls = []
+
+    def fake_authed(token):
+        attempts.append(token)
+        raise ctrader_service._CTraderError("unreachable")
+
+    def fake_get_token(force=False):
+        token_calls.append(force)
+        return "tok"
+
+    monkeypatch.setattr(ctrader_service, "_authed_session", fake_authed)
+    monkeypatch.setattr(ctrader_service, "get_access_token", fake_get_token)
+    snap = ctrader_service.fetch_snapshot()
+    assert snap["available"] is False
+    assert snap["reason"] == "unreachable"
+    assert attempts == ["tok"]
+    assert token_calls == [False]  # no forced refresh for non-auth failures
+
+
+def test_refresh_save_failure_is_logged_loudly(monkeypatch, caplog):
+    # A silently unsaved rotated token strands every other process
+    # on a consumed refresh token; the failure must be logged (and
+    # must never contain the token value).
+    monkeypatch.setattr(ctrader_service, "_load_refresh_token", lambda: "old-refresh")
+    monkeypatch.setattr(ctrader_service, "_save_refresh_token", lambda t: False)
+    monkeypatch.setattr(
+        ctrader_service,
+        "_token_request",
+        lambda params: {"accessToken": "new-access", "refreshToken": "rotated-refresh-value", "expiresIn": 2628000},
+    )
+    ctrader_service._token_cache["access"] = None
+    with caplog.at_level(logging.WARNING, logger="web.ctrader_service"):
+        assert ctrader_service.get_access_token(force=True) == "new-access"
+    assert "could NOT be persisted" in caplog.text
+    assert "rotated-refresh-value" not in caplog.text
+    assert "old-refresh" not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# configuration_diagnosis: which check failed, named — so the
+# pipeline can print "[cTrader Staging] NOT CONFIGURED: <reason>"
+# instead of skipping the desk in silence. Must agree with
+# execution_configured() in every scenario.
+# ---------------------------------------------------------------------------
+
+
+def test_configuration_diagnosis_missing_client_id(monkeypatch):
+    monkeypatch.delenv("CTRADER_CLIENT_ID")
+    ok, why = ctrader_service.configuration_diagnosis()
+    assert ok is False
+    assert "CTRADER_CLIENT_ID" in why
+    assert ctrader_service.execution_configured() is False
+
+
+def test_configuration_diagnosis_missing_client_secret(monkeypatch):
+    monkeypatch.delenv("CTRADER_CLIENT_SECRET")
+    ok, why = ctrader_service.configuration_diagnosis()
+    assert ok is False
+    assert "CTRADER_CLIENT_SECRET" in why
+    assert ctrader_service.execution_configured() is False
+
+
+def test_configuration_diagnosis_no_token_names_store(monkeypatch, _fake_mongo):
+    monkeypatch.setenv("MONGODB_URI", "mongodb://mongo.example:27017/trading_desk")
+    ok, why = ctrader_service.configuration_diagnosis()
+    assert ok is False
+    assert "no refresh token" in why
+    assert "trading_desk.ctrader_auth" in why  # names the store checked
+    assert ctrader_service.execution_configured() is False
+
+
+def test_configuration_diagnosis_token_in_mongo(monkeypatch, _fake_mongo):
+    monkeypatch.setenv("MONGODB_URI", "mongodb://mongo.example:27017/trading_desk")
+    assert ctrader_service._save_refresh_token("refresh-value-123") is True
+    ok, why = ctrader_service.configuration_diagnosis()
+    assert ok is True
+    assert "trading_desk.ctrader_auth" in why
+    assert "refresh-value-123" not in why  # never surfaces the token
+    assert ctrader_service.execution_configured() is True
+
+
+def test_configuration_diagnosis_store_unreachable_no_seed(monkeypatch, _fake_mongo):
+    # No MONGODB_URI: the token store cannot even be reached.
+    ok, why = ctrader_service.configuration_diagnosis()
+    assert ok is False
+    assert "unreachable" in why
+    assert ctrader_service.execution_configured() is False
+
+
+def test_configuration_diagnosis_env_seed(monkeypatch, _fake_mongo):
+    monkeypatch.setenv("CTRADER_REFRESH_TOKEN", "seed-value-9")
+    ok, why = ctrader_service.configuration_diagnosis()
+    assert ok is True
+    assert "CTRADER_REFRESH_TOKEN" in why
+    assert "seed-value-9" not in why
+    assert ctrader_service.execution_configured() is True
