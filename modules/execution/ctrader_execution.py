@@ -1,35 +1,36 @@
 """
 cTrader execution desk: stages the desk's sized blueprints on the
-cTrader demo account via the FIX API, mirroring the Alpaca staging
-in risk_and_order.py.
+cTrader demo account via the Spotware Open API, mirroring the
+Alpaca staging in risk_and_order.py.
 
 Semantics deliberately match the Alpaca path:
-- One limit entry per blueprint with the stop-loss and TP1 attached
-  (FIX tags 1002 / 1000). On cTrader the SL/TP become attributes of
-  the position when the entry fills — the same bracket economics.
+- One GTC limit entry per blueprint with the stop-loss and TP1
+  attached (ProtoOANewOrderReq stopLoss / takeProfit). On cTrader
+  the SL/TP become attributes of the position when the entry
+  fills — the same bracket economics.
 - One entry per symbol + side per run (duplicates are recorded as
   SKIPPED_DUPLICATE, never silently dropped), plus a cross-run
-  guard: if a desk-tagged entry for the same symbol/side is already
-  working on the account, the new one is skipped too.
-- Deterministic ClOrdID (``matd-...``), also sent as the order's
-  Designation (tag 494) so the expiry sweep can recognise desk
-  orders — and only desk orders — later.
+  guard: if a desk-tagged entry for the same symbol/side is
+  already working on the account, the new one is skipped too.
+- Deterministic clientOrderId (``matd-...``) so the expiry sweep
+  can recognise desk orders — and only desk orders — later.
 - Signal-age, stop-breach and entry-drift guards use the same
-  RiskConfig limits as Alpaca staging, evaluated against live FIX
-  quotes.
-- The expiry sweep cancels only desk-tagged, never-filled entries
-  from previous UTC days. Manual orders are untouchable.
+  RiskConfig limits as Alpaca staging, evaluated against live
+  spot quotes.
+- The expiry sweep cancels only desk-tagged, never-filled
+  entries from previous UTC days. Manual orders are untouchable.
 
 Quantities: SizedTradeOrder.quantity is already in spot units
-(dollar risk / |entry - stop|). cTrader order quantities are whole
-units with broker minimums/steps, so quantities are floored to the
-instrument step (1000 units for FX pairs, 1 unit for XAUUSD);
-orders that fall below one step are rejected, not rounded up —
-risk is never increased by rounding.
+(dollar risk / |entry - stop|). cTrader volumes must respect the
+symbol's minimum/step from the broker, so quantities are floored
+to the step; orders below the minimum are rejected, not rounded
+up — risk is never increased by rounding.
 
-FIX credentials come from the same CTRADER_FIX_* env as the F4
-dashboard view (see web/ctrader_service.py). When they are not
-configured the desk is simply off: stage_orders returns [].
+Auth is the Open API OAuth flow shared with the F4 dashboard
+(web/ctrader_service.py): app credentials from env, refresh token
+persisted in MongoDB by the one-time Connect approval. When not
+configured/authorized the desk is simply off: stage_orders
+returns [].
 """
 
 from __future__ import annotations
@@ -42,15 +43,16 @@ from typing import Any, Callable, Dict, List, Optional
 
 from config.settings import get_config
 from modules.execution.risk_and_order import SizedTradeOrder
-from web.ctrader_service import _FixError, _config, _configured, _open_session, first
+from web.ctrader_service import _CTraderError, execution_configured, open_trading_session
 
 _SPOT_SYMBOLS = {"XAUUSD", "EURUSD", "BTCUSD", "USTEC", "US30"}
 
 
 def _qty_step(symbol: str) -> float:
-    # Quantity steps on cTrader: FX pairs in 1000-unit steps
-    # (0.01 lot); XAUUSD in 1-unit (1 oz) steps; BTCUSD in
-    # 0.01 BTC steps; the index CFDs in 0.1-unit steps.
+    # Fallback steps when the broker's symbol spec is unavailable:
+    # FX pairs trade in 1000-unit steps (0.01 lot) on cTrader;
+    # XAUUSD in 1-unit (1 oz) steps; BTCUSD in 0.01 BTC steps;
+    # the index CFDs in 0.1-unit steps.
     if symbol == "BTCUSD":
         return 0.01
     if symbol in ("USTEC", "US30"):
@@ -62,54 +64,32 @@ def _fmt_price(value: float, digits: int) -> str:
     return f"{value:.{digits}f}"
 
 
-def _parse_fix_dt(value: Optional[str]) -> Optional[datetime]:
-    if not value:
-        return None
-    try:
-        return datetime.strptime(value.split(".")[0], "%Y%m%d-%H:%M:%S").replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
-
-
 class CTraderExecutionDesk:
-    """Stages bracket entries on the cTrader demo via FIX."""
+    """Stages bracket entries on the cTrader demo via the Open API."""
 
-    def __init__(self, session_factory: Optional[Callable[[str], Any]] = None):
-        self._cfg = _config()
+    def __init__(self, session_factory: Optional[Callable[[], Any]] = None):
+        # session_factory() returns a TradingSession-compatible
+        # object (web.ctrader_service.TradingSession in production).
         self._session_factory = session_factory
 
     def configured(self) -> bool:
-        return _configured(self._cfg)
-
-    def _open(self, sub_id: str):
         if self._session_factory is not None:
-            return self._session_factory(sub_id)
-        return _open_session(self._cfg, sub_id)
+            return True
+        return execution_configured()
+
+    def _open(self):
+        if self._session_factory is not None:
+            return self._session_factory()
+        session = open_trading_session()
+        if session is None:
+            raise _CTraderError("auth_failed")
+        return session
 
     # -- pending-order helpers -----------------------------------------
 
     @staticmethod
-    def _pending_orders(raw_reports: List[Any]) -> List[Dict[str, Any]]:
-        out: List[Dict[str, Any]] = []
-        for msg in raw_reports:
-            if first(msg, "39") not in ("0", "1"):
-                continue
-            out.append(
-                {
-                    "order_id": first(msg, "37") or "",
-                    "cl_ord_id": first(msg, "11"),
-                    "designation": first(msg, "494"),
-                    "symbol_id": int(first(msg, "55") or 0),
-                    "side": "BUY" if first(msg, "54") == "1" else "SELL",
-                    "cum_qty": float(first(msg, "14") or 0),
-                    "transact_time": first(msg, "60"),
-                }
-            )
-        return out
-
-    @staticmethod
     def _is_desk_order(p: Dict[str, Any]) -> bool:
-        return str(p.get("designation") or p.get("cl_ord_id") or "").startswith("matd-")
+        return str(p.get("client_order_id") or "").startswith("matd-")
 
     # -- expiry sweep ----------------------------------------------------
 
@@ -121,9 +101,9 @@ class CTraderExecutionDesk:
     ) -> List[Dict[str, Any]]:
         """Cancel the desk's own unfilled cTrader entries from
         previous UTC days. Mirrors the Alpaca sweep's eligibility:
-        desk-tagged (matd-), filled_qty exactly 0, still working,
-        submitted on a previous UTC day. Manual orders and filled
-        positions are untouchable by construction."""
+        desk-tagged (matd-), filled volume exactly 0, still
+        working, submitted on a previous UTC day. Manual orders
+        and filled positions are untouchable by construction."""
         if not self.configured():
             return []
         now = now_utc or datetime.now(timezone.utc)
@@ -132,35 +112,30 @@ class CTraderExecutionDesk:
         trade = session
         try:
             if trade is None:
-                trade = self._open("TRADE")
-            pending = self._pending_orders(trade.orders())
+                trade = self._open()
+            pending = trade.pending_orders()
             results: List[Dict[str, Any]] = []
             for p in pending:
                 if not self._is_desk_order(p):
                     continue
-                if p["cum_qty"] != 0:
+                if float(p.get("filled_units") or 0) != 0:
                     continue
-                submitted = _parse_fix_dt(p["transact_time"])
+                submitted = p.get("created_at")
                 if submitted is None or submitted.date() >= today:
                     continue
                 record = {
                     "order_id": p["order_id"],
-                    "client_order_id": p["cl_ord_id"] or p["designation"] or "",
-                    "symbol": str(p["symbol_id"]),
+                    "client_order_id": p.get("client_order_id") or "",
+                    "symbol": str(p.get("symbol_id")),
                     "submitted_at": submitted.isoformat(),
                     "result": "WOULD_CANCEL" if dry_run else "CANCELLED",
                 }
                 if not dry_run:
-                    cancel_id = f"matd-cancel-{p['order_id']}-{today.strftime('%Y%m%d')}"
                     try:
-                        report = trade.cancel_order(p["cl_ord_id"] or "", p["order_id"], cancel_id)
-                    except _FixError:
-                        report = None
-                    if report is None:
-                        record["result"] = "CANCEL_UNCONFIRMED"
-                    elif first(report, "35") == "9":
-                        record["result"] = f"CANCEL_FAILED: {first(report, '58') or 'rejected'}"
-                    elif first(report, "150") != "4":
+                        ok = trade.cancel_order(p["order_id"])
+                    except _CTraderError:
+                        ok = False
+                    if not ok:
                         record["result"] = "CANCEL_UNCONFIRMED"
                 print(
                     f"[cTrader Expiry Sweep] {record['result']}: order {record['order_id']} "
@@ -169,7 +144,7 @@ class CTraderExecutionDesk:
                 )
                 results.append(record)
             return results
-        except _FixError:
+        except _CTraderError:
             return []
         finally:
             if own_session and trade is not None:
@@ -203,28 +178,24 @@ class CTraderExecutionDesk:
             self._print_records(results)
             return results
 
-        quote = None
-        trade = None
+        session = None
         try:
-            quote = self._open("QUOTE")
-            symbols = quote.security_list()
-            name_to_id = {name.upper(): sid for sid, (name, _d) in symbols.items() if name}
-            digits_by_id = {sid: d for sid, (_n, d) in symbols.items()}
+            session = self._open()
+            symbols = session.symbols()
+            name_to_info = {name.upper(): info for name, info in symbols.items()}
+            name_to_id = {name: info["id"] for name, info in name_to_info.items()}
 
             staged_ids = [name_to_id[o.ticker.upper().strip()] for o in orders if o.ticker.upper().strip() in name_to_id]
-            raw_quotes = quote.quotes(sorted(set(staged_ids))) if staged_ids else {}
+            raw_quotes = session.spots(sorted(set(staged_ids))) if staged_ids else {}
 
-            trade = self._open("TRADE")
-            pending = self._pending_orders(trade.orders())
-            pending_desk = [p for p in pending if self._is_desk_order(p)]
+            pending_desk = [p for p in session.pending_orders() if self._is_desk_order(p)]
 
             seen: set = set()
             for order in orders:
                 record = self._stage_one(
                     order,
-                    trade=trade,
-                    name_to_id=name_to_id,
-                    digits_by_id=digits_by_id,
+                    session=session,
+                    name_to_info=name_to_info,
                     raw_quotes=raw_quotes,
                     pending_desk=pending_desk,
                     seen=seen,
@@ -237,26 +208,24 @@ class CTraderExecutionDesk:
                     pending_desk.append(
                         {
                             "order_id": record.get("broker_order_id") or "",
-                            "cl_ord_id": record["cl_ord_id"],
-                            "designation": record["cl_ord_id"],
+                            "client_order_id": record["cl_ord_id"],
                             "symbol_id": record.get("symbol_id") or 0,
                             "side": str(order.action).upper(),
-                            "cum_qty": 0.0,
-                            "transact_time": None,
+                            "filled_units": 0.0,
+                            "created_at": now,
                         }
                     )
-        except _FixError as exc:
+        except _CTraderError as exc:
             print(f"[cTrader Staging] session failed ({exc.reason}); no cTrader orders staged.", flush=True)
             for order in orders:
                 if not any(r["ticker"] == order.ticker for r in results):
-                    results.append(self._record(order, "REJECTED", reason=f"FIX session: {exc.reason}"))
+                    results.append(self._record(order, "REJECTED", reason=f"Open API session: {exc.reason}"))
         finally:
-            for s in (trade, quote):
-                if s is not None:
-                    try:
-                        s.close()
-                    except Exception:
-                        pass
+            if session is not None:
+                try:
+                    session.close()
+                except Exception:
+                    pass
 
         self._write(results, output_path)
         self._print_records(results)
@@ -296,9 +265,8 @@ class CTraderExecutionDesk:
         self,
         order: SizedTradeOrder,
         *,
-        trade: Any,
-        name_to_id: Dict[str, int],
-        digits_by_id: Dict[int, int],
+        session: Any,
+        name_to_info: Dict[str, Dict[str, Any]],
         raw_quotes: Dict[int, Any],
         pending_desk: List[Dict[str, Any]],
         seen: set,
@@ -311,10 +279,11 @@ class CTraderExecutionDesk:
 
         if action not in ("BUY", "SELL"):
             return self._record(order, "REJECTED", reason=f"invalid action '{order.action}'")
-        if symbol not in _SPOT_SYMBOLS or symbol not in name_to_id:
+        if symbol not in _SPOT_SYMBOLS or symbol not in name_to_info:
             return self._record(order, "UNSUPPORTED", reason=f"symbol '{symbol}' not available on the cTrader account")
-        symbol_id = name_to_id[symbol]
-        digits = digits_by_id.get(symbol_id, 5)
+        info = name_to_info[symbol]
+        symbol_id = info["id"]
+        digits = int(info.get("digits") or 5)
 
         # Signal age guard (same limit as Alpaca staging).
         staged_dt = None
@@ -356,11 +325,13 @@ class CTraderExecutionDesk:
             if drift > float(risk_cfg.max_entry_drift_pct):
                 return self._record(order, "SKIPPED_STALE", reason=f"entry drift {drift*100:.2f}% exceeds limit {float(risk_cfg.max_entry_drift_pct)*100:.2f}%")
 
-        # Quantize quantity down to the instrument step — never up.
-        step = _qty_step(symbol)
-        qty = round(math.floor(float(order.quantity) / step) * step, 8)
-        if qty < step:
-            return self._record(order, "REJECTED", reason=f"quantity {order.quantity} below cTrader minimum step {step:g} for {symbol}")
+        # Quantize quantity down to the broker's step — never up —
+        # and respect the broker minimum.
+        step = float(info.get("step_units") or 0) or _qty_step(symbol)
+        min_units = float(info.get("min_units") or 0) or step
+        qty = math.floor(float(order.quantity) / step) * step
+        if qty < min_units:
+            return self._record(order, "REJECTED", reason=f"quantity {order.quantity} below cTrader minimum {min_units:g} units for {symbol}")
 
         entry_r = round(entry, digits)
         sl_r = round(sl, digits)
@@ -368,42 +339,39 @@ class CTraderExecutionDesk:
         if not ((action == "BUY" and sl_r < entry_r < tp_r) or (action == "SELL" and tp_r < entry_r < sl_r)):
             return self._record(order, "REJECTED", reason="rounded bracket levels are not ordered (sl < entry < tp for BUY)")
 
-        # Integer quantities print bare (136); fractional ones
-        # (BTCUSD, index CFDs) print trimmed (0.34, 12.3).
-        qty_str = str(int(qty)) if float(qty).is_integer() else f"{qty:.8f}".rstrip("0").rstrip(".")
+        qty_str = str(int(qty)) if float(qty).is_integer() else str(qty)
         cl_ord_id = (
             f"matd-{symbol}-{action}-{qty_str}-{_fmt_price(entry_r, digits)}-"
             f"{_fmt_price(sl_r, digits)}-{_fmt_price(tp_r, digits)}-{id_day}"
         )[:64]
-        fields = [
-            (11, cl_ord_id),
-            (55, str(symbol_id)),
-            (54, "1" if action == "BUY" else "2"),
-            (60, now.strftime("%Y%m%d-%H:%M:%S")),
-            (40, "2"),  # Limit entry, like the Alpaca bracket parent
-            (38, qty_str),
-            (44, _fmt_price(entry_r, digits)),
-            (59, "1"),  # GTC
-            (1000, _fmt_price(tp_r, digits)),
-            (1002, _fmt_price(sl_r, digits)),
-            (494, cl_ord_id),
-        ]
-        payload = {str(tag): value for tag, value in fields}
+        payload = {
+            "symbol_id": symbol_id,
+            "side": action,
+            "volume_units": qty,
+            "limit_price": entry_r,
+            "stop_loss": sl_r,
+            "take_profit": tp_r,
+            "time_in_force": "GOOD_TILL_CANCEL",
+            "client_order_id": cl_ord_id,
+        }
 
         try:
-            report = trade.new_order_single(fields, cl_ord_id)
-        except _FixError as exc:
-            return self._record(order, "REJECTED", reason=f"FIX session: {exc.reason}", cl_ord_id=cl_ord_id, symbol_id=symbol_id, payload=payload)
-        if report is None:
-            return self._record(order, "UNCONFIRMED", reason="no execution report within timeout — check F4", cl_ord_id=cl_ord_id, symbol_id=symbol_id, payload=payload)
-        if first(report, "35") == "j":
-            return self._record(order, "REJECTED", reason=first(report, "58") or "business reject", cl_ord_id=cl_ord_id, symbol_id=symbol_id, payload=payload)
-        status = first(report, "39")
-        if status in ("0", "1"):
-            return self._record(order, "SUBMITTED", cl_ord_id=cl_ord_id, broker_order_id=first(report, "37"), symbol_id=symbol_id, payload=payload)
-        if status == "8":
-            return self._record(order, "REJECTED", reason=first(report, "58") or "order rejected", cl_ord_id=cl_ord_id, symbol_id=symbol_id, payload=payload)
-        return self._record(order, "UNCONFIRMED", reason=f"unexpected order status {status}", cl_ord_id=cl_ord_id, symbol_id=symbol_id, payload=payload)
+            result = session.place_limit_order(
+                symbol_id=symbol_id,
+                side=action,
+                volume_units=qty,
+                limit_price=entry_r,
+                stop_loss=sl_r,
+                take_profit=tp_r,
+                client_order_id=cl_ord_id,
+            )
+        except _CTraderError as exc:
+            return self._record(order, "REJECTED", reason=f"Open API session: {exc.reason}", cl_ord_id=cl_ord_id, symbol_id=symbol_id, payload=payload)
+        if result.get("status") == "accepted":
+            return self._record(order, "SUBMITTED", cl_ord_id=cl_ord_id, broker_order_id=result.get("order_id"), symbol_id=symbol_id, payload=payload)
+        if result.get("status") == "rejected":
+            return self._record(order, "REJECTED", reason=result.get("error") or "order rejected", cl_ord_id=cl_ord_id, symbol_id=symbol_id, payload=payload)
+        return self._record(order, "UNCONFIRMED", reason=result.get("error") or "no execution event — check F4", cl_ord_id=cl_ord_id, symbol_id=symbol_id, payload=payload)
 
     @staticmethod
     def _write(results: List[Dict[str, Any]], output_path: Optional[Path]) -> None:

@@ -1,583 +1,726 @@
 """
-cTrader demo-account snapshot service for the web dashboard (F4),
-built on the cTrader FIX API.
+cTrader demo-account snapshot service for the web dashboard (F4).
 
 Read-only companion to the Alpaca view: shows the desk's cTrader
 *demo* account (e.g. IC Markets) — an account that trades the real
 spot instruments the strategy was backtested on (XAUUSD, EURUSD,
-GBPUSD, USDJPY) instead of ETF proxies. Demo accounts and FIX API
-access are free. (IC Markets does not enable Spotware's Open API
-for its accounts; FIX is the API it offers, so FIX is what we use.)
+GBPUSD, USDJPY) instead of ETF proxies. cTrader demo accounts and
+Open API access are free.
 
-Protocol notes (cTrader FIX engine, FIX 4.4, Rules of Engagement):
-- Two short-lived TLS sessions per snapshot: TRADE (positions via
-  RequestForPositions, pending orders via OrderMassStatusRequest)
-  and QUOTE (security list for symbol names/digits, spot quotes via
-  MarketDataRequest). Credentials come from the account's own
-  Settings -> FIX API page in cTrader: host, SSL ports 5211/5212,
-  SenderCompID "<env>.<broker>.<login>", a dedicated FIX password.
-- Position Reports carry the essentials directly: average entry
-  (730), LongQty/ShortQty in units (704/705), and the position's
-  absolute stop-loss (1002) / take-profit (1000).
-- KNOWN LIMITATION, by Spotware's own documentation: the FIX API
-  cannot return account balance, equity, leverage or margin. Those
-  fields are reported as None and the dashboard says so — nothing
-  is estimated or faked. Unrealized P&L is computed from live
-  quotes, which FIX does provide.
+Protocol notes (Spotware Open API):
+- Data flows over TLS protobuf sockets (demo.ctraderapi.com:5035),
+  framed as length-prefixed ProtoMessage envelopes. The generated
+  message stubs are vendored under web/ctrader_proto/ from
+  Spotware's official OpenApiPy project.
+- Auth is OAuth 2.0: the account holder creates an Open API app,
+  approves it once via /ctrader/connect, and the resulting refresh
+  token is stored server-side. Access tokens live ~30 days.
+- IMPORTANT: every token refresh ROTATES the refresh token (the old
+  one is invalidated), so the current refresh token is persisted to
+  the desk's MongoDB (collection "ctrader_auth"); the
+  CTRADER_REFRESH_TOKEN env var is only the initial seed.
 
 Design rules (same as the other broker services):
-- Credentials come only from env (CTRADER_FIX_*). Nothing is
-  logged; the FIX password never leaves this module.
-- Unconfigured / rejected states are reported honestly as
+- Credentials come only from env (CTRADER_CLIENT_ID /
+  CTRADER_CLIENT_SECRET / CTRADER_REFRESH_TOKEN or
+  CTRADER_ACCESS_TOKEN / CTRADER_ACCOUNT_ID / CTRADER_ENVIRONMENT).
+  Nothing is logged; no secret ever leaves this module.
+- Unconfigured / unauthorized states are reported honestly as
   {"available": False, "reason": ...}; no fake data, ever.
 - Nothing polls cTrader server-side; refreshes are driven by open
   dashboard pages only, with a short cache (small hosting plan).
-- The snapshot path in this module only ever READS. The session
-  class also exposes order verbs (NewOrderSingle / cancel), used
-  exclusively by modules/execution/ctrader_execution.py — the
-  desk's cTrader execution desk, which stages the same blueprints
-  as Alpaca when the pipeline runs.
+  Snapshot fetches are serialized, and a failed fetch serves the
+  last good snapshot marked "stale" instead of blanking the page.
+- The same module backs the execution desk
+  (modules/execution/ctrader_execution.py) via open_trading_session():
+  OAuth tokens are shared with the dashboard, so the pipeline and
+  F4 always act on the same authorized account.
 """
 
 from __future__ import annotations
 
 import os
-import re
 import socket
 import ssl
+import struct
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlencode
+
+import requests
+
+from web.ctrader_proto import OpenApiCommonMessages_pb2 as _common
+from web.ctrader_proto import OpenApiCommonModelMessages_pb2 as _common_model
+from web.ctrader_proto import OpenApiMessages_pb2 as _oa
+from web.ctrader_proto import OpenApiModelMessages_pb2 as _oam
 
 CORE_TTL_SECONDS = 30.0
+
+TOKEN_URL = "https://openapi.ctrader.com/apps/token"
+AUTH_URL = "https://id.ctrader.com/my/settings/openapi/grantingaccess/"
+DEFAULT_REDIRECT_URI = "https://matd.up.railway.app/ctrader/callback"
+_HOSTS = {"demo": ("demo.ctraderapi.com", 5035), "live": ("live.ctraderapi.com", 5035)}
 
 _cache: Dict[str, Any] = {"at": 0.0, "data": None}
 _last_good: Optional[Dict[str, Any]] = None
 _fetch_lock = threading.Lock()
-_session_lock = threading.Lock()
-_last_session_at = 0.0
-
-SOH = "\x01"
+_token_cache: Dict[str, Any] = {"access": None, "expires_at": 0.0}
 
 
-class _FixError(Exception):
-    def __init__(self, reason: str, detail: Optional[str] = None):
+class _CTraderError(Exception):
+    def __init__(self, reason: str, code: Optional[str] = None):
         super().__init__(reason)
         self.reason = reason  # auth_failed / unreachable / error
-        self.detail = detail  # e.g. the broker's logon-reject text (tag 58)
+        self.code = code
 
+
+# ---------------------------------------------------------------------------
+# Config + token handling
+# ---------------------------------------------------------------------------
 
 def _env(name: str) -> Optional[str]:
     v = os.environ.get(name)
     return v.strip() if v and v.strip() else None
 
 
-def _config() -> Dict[str, Any]:
-    sender = _env("CTRADER_FIX_SENDER_COMP_ID")
-    username = _env("CTRADER_FIX_USERNAME")
-    if not username and sender and "." in sender:
-        username = sender.rsplit(".", 1)[-1]
+def _config() -> Dict[str, Optional[str]]:
     return {
-        "host": _env("CTRADER_FIX_HOST"),
-        "quote_port": int(_env("CTRADER_FIX_QUOTE_PORT") or 5211),
-        "trade_port": int(_env("CTRADER_FIX_TRADE_PORT") or 5212),
-        "sender": sender,
-        "target": _env("CTRADER_FIX_TARGET_COMP_ID") or "cServer",
-        "username": username,
-        "password": _env("CTRADER_FIX_PASSWORD"),
-        "currency": _env("CTRADER_FIX_ACCOUNT_CURRENCY") or "USD",
+        "client_id": _env("CTRADER_CLIENT_ID"),
+        "client_secret": _env("CTRADER_CLIENT_SECRET"),
+        "account_id": _env("CTRADER_ACCOUNT_ID"),
+        "environment": (_env("CTRADER_ENVIRONMENT") or "demo").lower(),
     }
 
 
-def _configured(cfg: Dict[str, Any]) -> bool:
-    return bool(cfg["host"] and cfg["sender"] and cfg["password"])
+def redirect_uri() -> str:
+    return _env("CTRADER_REDIRECT_URI") or DEFAULT_REDIRECT_URI
 
 
-# ---------------------------------------------------------------------------
-# FIX wire codec
-# ---------------------------------------------------------------------------
-
-def _sending_time() -> str:
-    return datetime.now(timezone.utc).strftime("%Y%m%d-%H:%M:%S")
-
-
-def build_message(msg_type: str, fields: List[Tuple[int, str]], seq: int, sender: str, target: str, sub_id: str) -> bytes:
-    body_parts = [
-        f"35={msg_type}",
-        f"49={sender}",
-        f"56={target}",
-        f"34={seq}",
-        f"52={_sending_time()}",
-        f"57={sub_id}",
-        f"50={sub_id}",
-    ] + [f"{tag}={value}" for tag, value in fields]
-    body = SOH.join(body_parts) + SOH
-    body_bytes = body.encode("ascii")
-    head = f"8=FIX.4.4{SOH}9={len(body_bytes)}{SOH}".encode("ascii")
-    raw = head + body_bytes
-    checksum = sum(raw) % 256
-    return raw + f"10={checksum:03d}{SOH}".encode("ascii")
+def build_auth_url() -> Optional[str]:
+    """The Spotware granting-access URL Abu approves once, or None
+    when the app credentials are not configured on the server."""
+    cfg = _config()
+    if not cfg["client_id"]:
+        return None
+    params = {
+        "client_id": cfg["client_id"],
+        "redirect_uri": redirect_uri(),
+        "scope": "trading",
+        "product": "web",
+    }
+    return f"{AUTH_URL}?{urlencode(params)}"
 
 
-def parse_fields(raw: bytes) -> List[Tuple[str, str]]:
-    text = raw.decode("ascii", errors="replace")
-    out: List[Tuple[str, str]] = []
-    for part in text.split(SOH):
-        if "=" in part:
-            tag, _, value = part.partition("=")
-            out.append((tag, value))
-    return out
+def _mongo_collection():
+    """The desk's MongoDB, or None when unavailable. Used only to
+    persist the rotated cTrader refresh token."""
+    uri = _env("MONGODB_URI") or _env("MONGO_URL")
+    if not uri:
+        return None
+    try:
+        from pymongo import MongoClient
+
+        client = MongoClient(uri, serverSelectionTimeoutMS=5000)
+        db_name = _env("MONGODB_DB")
+        db = client.get_database(db_name) if db_name else client.get_default_database()
+        return db["ctrader_auth"]
+    except Exception:
+        return None
 
 
-def first(fields: List[Tuple[str, str]], tag: str) -> Optional[str]:
-    for t, v in fields:
-        if t == tag:
-            return v
-    return None
-
-
-def extract_messages(buf: bytes) -> Tuple[List[List[Tuple[str, str]]], bytes]:
-    """Split a receive buffer into complete FIX messages."""
-    messages: List[List[Tuple[str, str]]] = []
-    while True:
-        start = buf.find(b"8=FIX.4.4\x01")
-        if start < 0:
-            return messages, buf[-16:] if len(buf) > 16 else buf
-        if start > 0:
-            buf = buf[start:]
-        m = re.search(rb"\x019=(\d+)\x01", buf[:40])
-        if not m:
-            if len(buf) < 40:
-                return messages, buf
-            buf = buf[1:]
-            continue
-        total = m.end() + int(m.group(1)) + 7  # body + "10=xxx<SOH>"
-        if len(buf) < total:
-            return messages, buf
-        messages.append(parse_fields(buf[:total]))
-        buf = buf[total:]
-
-
-# ---------------------------------------------------------------------------
-# FIX session
-# ---------------------------------------------------------------------------
-
-class _FixSession:
-    """One short-lived FIX session (QUOTE or TRADE) with sequence
-    numbers reset at logon, per the Rules of Engagement."""
-
-    def __init__(self, cfg: Dict[str, Any], sub_id: str):
-        self._cfg = cfg
-        self._sub = sub_id
-        port = cfg["quote_port"] if sub_id == "QUOTE" else cfg["trade_port"]
-        ctx = ssl.create_default_context()
+def _load_refresh_token() -> Optional[str]:
+    coll = _mongo_collection()
+    if coll is not None:
         try:
-            raw = socket.create_connection((cfg["host"], port), timeout=10.0)
-            self._sock = ctx.wrap_socket(raw, server_hostname=cfg["host"])
-        except (OSError, ssl.SSLError) as exc:
-            raise _FixError("unreachable") from exc
-        self._buf = b""
-        self._seq = 0
-        self._closed = False
-
-    def close(self) -> None:
-        """Graceful session end: send a FIX Logout and briefly wait
-        for the server's Logout before closing the socket. Just
-        dropping the TCP connection leaves the session registered
-        server-side until it times out, and cServer then rejects
-        the next logon as a duplicate — the main cause of F4's
-        alternating available / unreachable."""
-        if self._closed:
-            return
-        self._closed = True
-        try:
-            self._send("5", [])
-            self._sock.settimeout(0.8)
-            try:
-                self._sock.recv(4096)
-            except (socket.timeout, TimeoutError, OSError):
-                pass
+            doc = coll.find_one({"_id": "refresh_token"})
+            if doc and doc.get("token"):
+                return str(doc["token"])
         except Exception:
             pass
+    return _env("CTRADER_REFRESH_TOKEN")
+
+
+def _save_refresh_token(token: str) -> bool:
+    coll = _mongo_collection()
+    if coll is None:
+        return False
+    try:
+        coll.update_one(
+            {"_id": "refresh_token"},
+            {"$set": {"token": token, "updated_at": datetime.now(timezone.utc)}},
+            upsert=True,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _token_request(params: Dict[str, str]) -> Dict[str, Any]:
+    cfg = _config()
+    full = {
+        **params,
+        "client_id": cfg["client_id"] or "",
+        "client_secret": cfg["client_secret"] or "",
+    }
+    try:
+        resp = requests.get(TOKEN_URL, params=full, timeout=10.0, headers={"Accept": "application/json"})
+    except requests.RequestException as exc:
+        raise _CTraderError("unreachable") from exc
+    try:
+        data = resp.json()
+    except ValueError:
+        data = {}
+    if resp.status_code != 200 or not data.get("accessToken"):
+        raise _CTraderError("auth_failed", code=str(data.get("errorCode") or resp.status_code))
+    return data
+
+
+def exchange_code(code: str) -> Dict[str, Any]:
+    """Exchange an OAuth authorization code for tokens (used by the
+    /ctrader/callback route). Persists the refresh token; returns a
+    small summary including whether persistence succeeded."""
+    data = _token_request(
+        {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri()}
+    )
+    saved = False
+    if data.get("refreshToken"):
+        saved = _save_refresh_token(str(data["refreshToken"]))
+    _token_cache["access"] = data.get("accessToken")
+    _token_cache["expires_at"] = time.time() + float(data.get("expiresIn") or 2628000) - 120
+    return {"access_token": data.get("accessToken"), "refresh_saved": saved}
+
+
+def get_access_token(force: bool = False) -> Optional[str]:
+    """Current access token: env override, memory cache, or a refresh
+    (which rotates and re-persists the refresh token)."""
+    direct = _env("CTRADER_ACCESS_TOKEN")
+    if direct:
+        return direct
+    now = time.time()
+    if not force and _token_cache["access"] and now < float(_token_cache["expires_at"]):
+        return str(_token_cache["access"])
+    refresh = _load_refresh_token()
+    if not refresh:
+        return None
+    data = _token_request({"grant_type": "refresh_token", "refresh_token": refresh})
+    if data.get("refreshToken"):
+        _save_refresh_token(str(data["refreshToken"]))
+    _token_cache["access"] = data.get("accessToken")
+    _token_cache["expires_at"] = now + float(data.get("expiresIn") or 2628000) - 120
+    return str(data["accessToken"])
+
+
+# ---------------------------------------------------------------------------
+# Protobuf socket session
+# ---------------------------------------------------------------------------
+
+_RES_CLASSES = {
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_APPLICATION_AUTH_RES"): _oa.ProtoOAApplicationAuthRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_GET_ACCOUNTS_BY_ACCESS_TOKEN_RES"): _oa.ProtoOAGetAccountListByAccessTokenRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_ACCOUNT_AUTH_RES"): _oa.ProtoOAAccountAuthRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_TRADER_RES"): _oa.ProtoOATraderRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_RECONCILE_RES"): _oa.ProtoOAReconcileRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_SYMBOLS_LIST_RES"): _oa.ProtoOASymbolsListRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_SYMBOL_BY_ID_RES"): _oa.ProtoOASymbolByIdRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_ASSET_LIST_RES"): _oa.ProtoOAAssetListRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_GET_POSITION_UNREALIZED_PNL_RES"): _oa.ProtoOAGetPositionUnrealizedPnLRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_SUBSCRIBE_SPOTS_RES"): _oa.ProtoOASubscribeSpotsRes,
+    _oam.ProtoOAPayloadType.Value("PROTO_OA_UNSUBSCRIBE_SPOTS_RES"): _oa.ProtoOAUnsubscribeSpotsRes,
+}
+_SPOT_EVENT_TYPE = _oam.ProtoOAPayloadType.Value("PROTO_OA_SPOT_EVENT")
+_OA_ERROR_TYPE = _oam.ProtoOAPayloadType.Value("PROTO_OA_ERROR_RES")
+_COMMON_ERROR_TYPE = _common_model.ProtoPayloadType.Value("ERROR_RES")
+_EXEC_EVENT_TYPE = _oam.ProtoOAPayloadType.Value("PROTO_OA_EXECUTION_EVENT")
+_ORDER_ERROR_TYPE = _oam.ProtoOAPayloadType.Value("PROTO_OA_ORDER_ERROR_EVENT")
+
+
+class _Session:
+    """One short-lived TLS protobuf session. Requests are correlated
+    by clientMsgId; spot events arriving at any time are stashed."""
+
+    def __init__(self, host: str, port: int):
+        ctx = ssl.create_default_context()
+        raw = socket.create_connection((host, port), timeout=10.0)
+        self._sock = ctx.wrap_socket(raw, server_hostname=host)
+        self._buf = b""
+        self.spots: Dict[int, Tuple[Optional[int], Optional[int]]] = {}
+
+    def close(self) -> None:
         try:
             self._sock.close()
         except Exception:
             pass
 
-    def _send(self, msg_type: str, fields: List[Tuple[int, str]]) -> None:
-        self._seq += 1
-        data = build_message(msg_type, fields, self._seq, self._cfg["sender"], self._cfg["target"], self._sub)
-        try:
-            self._sock.sendall(data)
-        except OSError as exc:
-            raise _FixError("unreachable") from exc
+    def _read_exact(self, n: int) -> bytes:
+        while len(self._buf) < n:
+            chunk = self._sock.recv(65536)
+            if not chunk:
+                raise _CTraderError("unreachable")
+            self._buf += chunk
+        out, self._buf = self._buf[:n], self._buf[n:]
+        return out
 
-    def _pump(self, timeout: float) -> List[List[Tuple[str, str]]]:
+    def _read_msg(self, timeout: float) -> _common.ProtoMessage:
         self._sock.settimeout(timeout)
         try:
-            chunk = self._sock.recv(65536)
-        except (socket.timeout, TimeoutError):
-            return []
+            (length,) = struct.unpack(">I", self._read_exact(4))
+            payload = self._read_exact(length)
+        except (socket.timeout, TimeoutError) as exc:
+            raise _CTraderError("unreachable") from exc
         except OSError as exc:
-            raise _FixError("unreachable") from exc
-        if not chunk:
-            raise _FixError("unreachable")
-        self._buf += chunk
-        msgs, self._buf = extract_messages(self._buf)
-        return msgs
+            raise _CTraderError("unreachable") from exc
+        msg = _common.ProtoMessage()
+        msg.ParseFromString(payload)
+        return msg
 
-    def _collect(self, deadline_s: float, on_msg: Callable[[List[Tuple[str, str]]], bool], idle_s: Optional[float] = None) -> None:
-        """Read until on_msg returns True (done) or the deadline hits.
-        Answers Test Requests with heartbeats along the way. When
-        idle_s is set, also stop after that many seconds of silence
-        once at least one application message has arrived — cServer
-        does not reliably send totals on every response, and waiting
-        out the full deadline on every poll makes snapshots slow
-        enough to collide with the next one."""
-        deadline = time.time() + deadline_s
-        seen_any = False
-        last_msg_at = time.time()
-        while time.time() < deadline:
-            if idle_s is not None and seen_any and (time.time() - last_msg_at) > idle_s:
-                return
-            wait = deadline - time.time()
-            if idle_s is not None:
-                wait = min(wait, 0.25)
-            for msg in self._pump(max(0.05, wait)):
-                msg_type = first(msg, "35")
-                if msg_type == "1":  # Test Request -> Heartbeat
-                    test_id = first(msg, "112")
-                    self._send("0", [(112, test_id)] if test_id else [])
-                    continue
-                if msg_type in ("0", "2", "4"):  # heartbeat / resend / seq reset
-                    continue
-                seen_any = True
-                last_msg_at = time.time()
-                if on_msg(msg):
-                    return
+    def _stash(self, msg: _common.ProtoMessage) -> None:
+        if msg.payloadType == _SPOT_EVENT_TYPE:
+            ev = _oa.ProtoOASpotEvent()
+            ev.ParseFromString(msg.payload)
+            bid = ev.bid if ev.HasField("bid") else None
+            ask = ev.ask if ev.HasField("ask") else None
+            prev = self.spots.get(ev.symbolId, (None, None))
+            self.spots[ev.symbolId] = (bid if bid is not None else prev[0], ask if ask is not None else prev[1])
 
-    def logon(self) -> None:
-        self._send(
-            "A",
-            [
-                (98, "0"),
-                (108, "30"),
-                (141, "Y"),
-                (553, self._cfg["username"] or ""),
-                (554, self._cfg["password"] or ""),
-            ],
+    def call(self, req: Any, timeout: float = 10.0) -> Any:
+        msg_id = uuid.uuid4().hex
+        envelope = _common.ProtoMessage(
+            payloadType=req.payloadType,
+            payload=req.SerializeToString(),
+            clientMsgId=msg_id,
         )
-        outcome: Dict[str, Any] = {}
+        data = envelope.SerializeToString()
+        try:
+            self._sock.sendall(struct.pack(">I", len(data)) + data)
+        except OSError as exc:
+            raise _CTraderError("unreachable") from exc
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            incoming = self._read_msg(max(0.1, deadline - time.time()))
+            if incoming.payloadType == _SPOT_EVENT_TYPE:
+                self._stash(incoming)
+                continue
+            if incoming.payloadType == _OA_ERROR_TYPE:
+                err = _oa.ProtoOAErrorRes()
+                err.ParseFromString(incoming.payload)
+                raise _CTraderError("auth_failed" if "TOKEN" in (err.errorCode or "") or "AUTH" in (err.errorCode or "") else "error", code=err.errorCode)
+            if incoming.payloadType == _COMMON_ERROR_TYPE:
+                raise _CTraderError("error")
+            if incoming.clientMsgId == msg_id:
+                res_cls = _RES_CLASSES.get(incoming.payloadType)
+                if res_cls is None:
+                    raise _CTraderError("error")
+                res = res_cls()
+                res.ParseFromString(incoming.payload)
+                return res
+        raise _CTraderError("unreachable")
 
-        def on_msg(msg: List[Tuple[str, str]]) -> bool:
-            t = first(msg, "35")
-            if t == "A":
-                outcome["ok"] = True
-                return True
-            if t == "5":  # Logout = logon rejected; tag 58 says why
-                outcome["ok"] = False
-                outcome["detail"] = first(msg, "58")
-                return True
-            return False
+    def await_execution(self, req: Any, timeout: float = 10.0) -> Dict[str, Any]:
+        """Send an order/cancel request and wait for its execution
+        event. Returns {"execution_type", "order_id", "error_code"};
+        execution_type is None when the broker answered with an
+        order-error event instead. Raises _CTraderError on protocol
+        errors; a timeout raises _CTraderError("unconfirmed") so the
+        caller can mark the order UNCONFIRMED rather than failed."""
+        msg_id = uuid.uuid4().hex
+        envelope = _common.ProtoMessage(
+            payloadType=req.payloadType,
+            payload=req.SerializeToString(),
+            clientMsgId=msg_id,
+        )
+        data = envelope.SerializeToString()
+        try:
+            self._sock.sendall(struct.pack(">I", len(data)) + data)
+        except OSError as exc:
+            raise _CTraderError("unreachable") from exc
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            incoming = self._read_msg(max(0.1, deadline - time.time()))
+            if incoming.payloadType == _SPOT_EVENT_TYPE:
+                self._stash(incoming)
+                continue
+            if incoming.payloadType == _OA_ERROR_TYPE:
+                err = _oa.ProtoOAErrorRes()
+                err.ParseFromString(incoming.payload)
+                raise _CTraderError("error", code=err.errorCode)
+            if incoming.payloadType == _COMMON_ERROR_TYPE:
+                raise _CTraderError("error")
+            if incoming.clientMsgId != msg_id:
+                continue
+            if incoming.payloadType == _EXEC_EVENT_TYPE:
+                ev = _oa.ProtoOAExecutionEvent()
+                ev.ParseFromString(incoming.payload)
+                return {
+                    "execution_type": _oam.ProtoOAExecutionType.Name(ev.executionType),
+                    "order_id": ev.order.orderId if ev.HasField("order") else None,
+                    "error_code": ev.errorCode or None,
+                }
+            if incoming.payloadType == _ORDER_ERROR_TYPE:
+                ev = _oa.ProtoOAOrderErrorEvent()
+                ev.ParseFromString(incoming.payload)
+                return {
+                    "execution_type": None,
+                    "order_id": ev.order.orderId if ev.HasField("order") else None,
+                    "error_code": ev.errorCode or None,
+                }
+        raise _CTraderError("unconfirmed")
 
-        self._collect(10.0, on_msg)
-        if not outcome.get("ok"):
-            raise _FixError("auth_failed", detail=outcome.get("detail"))
-
-    # -- QUOTE session -------------------------------------------------
-
-    def security_list(self) -> Dict[int, Tuple[str, int]]:
-        req_id = uuid.uuid4().hex[:12]
-        self._send("x", [(320, req_id), (559, "0")])
-        symbols: Dict[int, Tuple[str, int]] = {}
-        state = {"done": False}
-
-        def on_msg(msg: List[Tuple[str, str]]) -> bool:
-            if first(msg, "35") != "y" or first(msg, "320") != req_id:
-                return False
-            current: Optional[Dict[str, str]] = None
-            for tag, value in msg:
-                if tag == "55":
-                    current = {"id": value}
-                    symbols[int(value)] = ("", 2)
-                elif tag == "1007" and current is not None:
-                    name, digits = symbols[int(current["id"])]
-                    symbols[int(current["id"])] = (value, digits)
-                elif tag == "1008" and current is not None:
-                    name, _ = symbols[int(current["id"])]
-                    symbols[int(current["id"])] = (name, int(value))
-            if first(msg, "893") == "Y":
-                state["done"] = True
-            return state["done"]
-
-        self._collect(4.0, on_msg, idle_s=1.0)
-        return symbols
-
-    def quotes(self, symbol_ids: List[int]) -> Dict[int, Tuple[Optional[float], Optional[float]]]:
+    def get_spots(self, ctid: int, symbol_ids: List[int], wait: float = 1.2) -> Dict[int, Tuple[Optional[int], Optional[int]]]:
         if not symbol_ids:
             return {}
-        req_id = uuid.uuid4().hex[:12]
-        fields: List[Tuple[int, str]] = [
-            (262, req_id),
-            (263, "1"),
-            (264, "1"),
-            (265, "1"),
-            (146, str(len(symbol_ids))),
-        ]
-        fields += [(55, str(sid)) for sid in symbol_ids]
-        fields += [(267, "2"), (269, "0"), (269, "1")]
-        self._send("V", fields)
-        found: Dict[int, Dict[str, Optional[float]]] = {}
-
-        def on_msg(msg: List[Tuple[str, str]]) -> bool:
-            if first(msg, "35") not in ("W", "X"):
-                return False
-            sid_raw = first(msg, "55")
-            if sid_raw is None:
-                return False
-            entry = found.setdefault(int(sid_raw), {"bid": None, "ask": None})
-            current_type: Optional[str] = None
-            for tag, value in msg:
-                if tag == "269":
-                    current_type = value
-                elif tag == "270" and current_type in ("0", "1"):
-                    entry["bid" if current_type == "0" else "ask"] = float(value)
-            return all(found.get(sid, {}).get("bid") is not None and found.get(sid, {}).get("ask") is not None for sid in symbol_ids)
-
-        self._collect(3.5, on_msg)
-        return {sid: (v["bid"], v["ask"]) for sid, v in found.items()}
-
-    # -- TRADE session -------------------------------------------------
-
-    def positions(self) -> List[List[Tuple[str, str]]]:
-        req_id = uuid.uuid4().hex[:12]
-        self._send("AN", [(710, req_id)])
-        reports: List[List[Tuple[str, str]]] = []
-        total: Dict[str, Optional[int]] = {"n": None}
-
-        def on_msg(msg: List[Tuple[str, str]]) -> bool:
-            if first(msg, "35") != "AP" or first(msg, "710") != req_id:
-                return False
-            reports.append(msg)
-            if first(msg, "728") == "2":  # no positions
-                return True
-            tot = first(msg, "727")
-            if tot is not None:
-                total["n"] = int(tot)
-            return total["n"] is not None and len(reports) >= total["n"]
-
-        self._collect(5.0, on_msg, idle_s=1.0)
-        return reports
-
-    def orders(self) -> List[List[Tuple[str, str]]]:
-        req_id = uuid.uuid4().hex[:12]
-        self._send("AF", [(584, req_id), (585, "7")])
-        reports: List[List[Tuple[str, str]]] = []
-        total: Dict[str, Optional[int]] = {"n": None}
-
-        def on_msg(msg: List[Tuple[str, str]]) -> bool:
-            if first(msg, "35") == "j" and first(msg, "379") == req_id:
-                return True  # business reject = no orders
-            if first(msg, "35") != "8" or first(msg, "584") != req_id:
-                return False
-            reports.append(msg)
-            tot = first(msg, "911")
-            if tot is not None:
-                total["n"] = int(tot)
-            if total["n"] is not None and len(reports) >= total["n"]:
-                return True
-            return len(reports) >= 1000  # hard cap; pending filter applies later
-
-        self._collect(5.0, on_msg, idle_s=1.0)
-        return reports
-
-    def new_order_single(self, fields: List[Tuple[int, str]], cl_ord_id: str) -> Optional[List[Tuple[str, str]]]:
-        """Send a NewOrderSingle and return its Execution Report
-        (or the Business Message Reject), or None on timeout."""
-        self._send("D", fields)
-        outcome: Dict[str, Any] = {}
-
-        def on_msg(msg: List[Tuple[str, str]]) -> bool:
-            t = first(msg, "35")
-            if t == "8" and first(msg, "11") == cl_ord_id:
-                outcome["report"] = msg
-                return True
-            if t == "j" and first(msg, "379") == cl_ord_id:
-                outcome["report"] = msg
-                return True
-            return False
-
-        self._collect(8.0, on_msg)
-        return outcome.get("report")
-
-    def cancel_order(self, orig_cl_ord_id: str, order_id: str, new_cl_ord_id: str) -> Optional[List[Tuple[str, str]]]:
-        """Send an Order Cancel Request and return the resulting
-        Execution Report or Order Cancel Reject, or None on timeout."""
-        fields: List[Tuple[int, str]] = [(41, orig_cl_ord_id), (11, new_cl_ord_id)]
-        if order_id:
-            fields.append((37, order_id))
-        self._send("F", fields)
-        outcome: Dict[str, Any] = {}
-
-        def on_msg(msg: List[Tuple[str, str]]) -> bool:
-            t = first(msg, "35")
-            if t == "8" and (first(msg, "11") == new_cl_ord_id or first(msg, "41") == orig_cl_ord_id):
-                outcome["report"] = msg
-                return True
-            if t == "9" and first(msg, "11") == new_cl_ord_id:
-                outcome["report"] = msg
-                return True
-            return False
-
-        self._collect(8.0, on_msg)
-        return outcome.get("report")
+        req = _oa.ProtoOASubscribeSpotsReq(ctidTraderAccountId=ctid, symbolId=symbol_ids)
+        self.call(req)
+        deadline = time.time() + wait
+        while time.time() < deadline and len(self.spots) < len(symbol_ids):
+            try:
+                self._stash(self._read_msg(max(0.05, deadline - time.time())))
+            except _CTraderError:
+                break
+        try:
+            self.call(_oa.ProtoOAUnsubscribeSpotsReq(ctidTraderAccountId=ctid, symbolId=symbol_ids), timeout=3.0)
+        except _CTraderError:
+            pass
+        return dict(self.spots)
 
 
-def _open_session(cfg: Dict[str, Any], sub_id: str) -> _FixSession:
-    # cServer throttles rapid logons from the same SenderCompID:
-    # back-to-back session establishments intermittently get
-    # dropped, which surfaced on F4 as alternating
-    # available / "unreachable". Pace establishments globally.
-    global _last_session_at
-    with _session_lock:
-        wait = 1.5 - (time.monotonic() - _last_session_at)
-        if wait > 0:
-            time.sleep(wait)
-        _last_session_at = time.monotonic()
-    session = _FixSession(cfg, sub_id)
+def _open_session() -> _Session:
+    cfg = _config()
+    host, port = _HOSTS.get(cfg["environment"] or "demo", _HOSTS["demo"])
     try:
-        session.logon()
-        return session
+        return _Session(host, port)
+    except _CTraderError:
+        raise
+    except (OSError, ssl.SSLError) as exc:
+        raise _CTraderError("unreachable") from exc
+
+
+def _authed_session(access_token: str):
+    """Open a session, authenticate the application, and return
+    (session, chosen ctidTraderAccount, account list)."""
+    cfg = _config()
+    session = _open_session()
+    try:
+        session.call(_oa.ProtoOAApplicationAuthReq(clientId=cfg["client_id"] or "", clientSecret=cfg["client_secret"] or ""))
+        res = session.call(_oa.ProtoOAGetAccountListByAccessTokenReq(accessToken=access_token))
+        accounts = list(res.ctidTraderAccount)
+        if not accounts:
+            raise _CTraderError("auth_failed", code="no_accounts")
+        chosen = None
+        wanted = cfg["account_id"]
+        if wanted:
+            for a in accounts:
+                if str(a.ctidTraderAccountId) == str(wanted):
+                    chosen = a
+                    break
+        if chosen is None:
+            demo = [a for a in accounts if not a.isLive]
+            chosen = demo[0] if demo else accounts[0]
+        session.call(_oa.ProtoOAAccountAuthReq(ctidTraderAccountId=chosen.ctidTraderAccountId, accessToken=access_token))
+        return session, chosen, accounts
     except Exception:
         session.close()
         raise
+
+
+def list_accounts(access_token: str) -> List[Dict[str, Any]]:
+    """Accounts visible to a fresh access token (callback page)."""
+    cfg = _config()
+    session = _open_session()
+    try:
+        session.call(_oa.ProtoOAApplicationAuthReq(clientId=cfg["client_id"] or "", clientSecret=cfg["client_secret"] or ""))
+        res = session.call(_oa.ProtoOAGetAccountListByAccessTokenReq(accessToken=access_token))
+        return [
+            {"ctid": a.ctidTraderAccountId, "login": a.traderLogin, "is_live": bool(a.isLive)}
+            for a in res.ctidTraderAccount
+        ]
+    finally:
+        session.close()
+
+
+# ---------------------------------------------------------------------------
+# Trading session (execution desk)
+# ---------------------------------------------------------------------------
+
+def execution_configured() -> bool:
+    """True when the Open API app credentials exist AND an authorized
+    token is available (env seed / direct token / a refresh token in
+    MongoDB from the dashboard Connect flow)."""
+    cfg = _config()
+    if not cfg["client_id"] or not cfg["client_secret"]:
+        return False
+    if _env("CTRADER_ACCESS_TOKEN"):
+        return True
+    return _load_refresh_token() is not None
+
+
+class TradingSession:
+    """Plain-values adapter over an authed Open API session, used by
+    the execution desk so it never touches protobuf directly.
+    Volumes cross this boundary in real units; the wire's x100
+    scaling is handled inside."""
+
+    def __init__(self, session: _Session, ctid: int):
+        self._s = session
+        self.ctid = ctid
+        self._digits: Dict[int, int] = {}
+
+    def close(self) -> None:
+        self._s.close()
+
+    def symbols(self) -> Dict[str, Dict[str, Any]]:
+        out: Dict[str, Dict[str, Any]] = {}
+        light = self._s.call(_oa.ProtoOASymbolsListReq(ctidTraderAccountId=self.ctid)).symbol
+        for ls in light:
+            out[ls.symbolName] = {"id": ls.symbolId}
+        for name, info in out.items():
+            try:
+                detail = self._s.call(_oa.ProtoOASymbolByIdReq(ctidTraderAccountId=self.ctid, symbolId=[info["id"]]))
+                for sym in detail.symbol:
+                    self._digits[sym.symbolId] = sym.digits or 2
+                    info.update(
+                        {
+                            "digits": sym.digits or 2,
+                            "min_units": (sym.minVolume or 0) / 100.0,
+                            "step_units": (sym.stepVolume or 0) / 100.0,
+                            "max_units": (sym.maxVolume or 0) / 100.0,
+                        }
+                    )
+            except _CTraderError:
+                info.setdefault("digits", 2)
+        return out
+
+    def spots(self, symbol_ids: List[int]) -> Dict[int, Tuple[Optional[float], Optional[float]]]:
+        raw = self._s.get_spots(self.ctid, symbol_ids)
+        out: Dict[int, Tuple[Optional[float], Optional[float]]] = {}
+        for sid, (bid, ask) in raw.items():
+            scale = float(10 ** self._digits.get(sid, 2))
+            out[sid] = (bid / scale if bid else None, ask / scale if ask else None)
+        return out
+
+    def pending_orders(self) -> List[Dict[str, Any]]:
+        reconcile = self._s.call(_oa.ProtoOAReconcileReq(ctidTraderAccountId=self.ctid))
+        out: List[Dict[str, Any]] = []
+        for o in reconcile.order:
+            status = _oam.ProtoOAOrderStatus.Name(o.orderStatus)
+            if any(bad in status for bad in ("FILLED", "CANCELLED", "EXPIRED", "REJECTED")):
+                continue
+            created = None
+            ts = int(o.tradeData.openTimestamp or 0)
+            if ts > 0:
+                created = datetime.fromtimestamp(ts / 1000.0, tz=timezone.utc)
+            out.append(
+                {
+                    "order_id": str(o.orderId),
+                    "client_order_id": o.clientOrderId or "",
+                    "symbol_id": o.tradeData.symbolId,
+                    "side": "BUY" if _oam.ProtoOATradeSide.Name(o.tradeData.tradeSide) == "BUY" else "SELL",
+                    "filled_units": abs(o.executedVolume or 0) / 100.0,
+                    "created_at": created,
+                }
+            )
+        return out
+
+    def place_limit_order(
+        self,
+        *,
+        symbol_id: int,
+        side: str,
+        volume_units: float,
+        limit_price: float,
+        stop_loss: float,
+        take_profit: float,
+        client_order_id: str,
+    ) -> Dict[str, Any]:
+        req = _oa.ProtoOANewOrderReq(
+            ctidTraderAccountId=self.ctid,
+            symbolId=symbol_id,
+            orderType=_oam.ProtoOAOrderType.Value("LIMIT"),
+            tradeSide=_oam.ProtoOATradeSide.Value(side),
+            volume=int(round(volume_units * 100)),
+            limitPrice=limit_price,
+            stopLoss=stop_loss,
+            takeProfit=take_profit,
+            timeInForce=_oam.ProtoOATimeInForce.Value("GOOD_TILL_CANCEL"),
+            clientOrderId=client_order_id,
+        )
+        try:
+            result = self._s.await_execution(req)
+        except _CTraderError as exc:
+            if exc.reason == "unconfirmed":
+                return {"status": "unconfirmed", "order_id": None, "error": "no execution event within timeout"}
+            raise
+        if result["execution_type"] == "ORDER_ACCEPTED":
+            return {"status": "accepted", "order_id": str(result["order_id"]) if result["order_id"] else None, "error": None}
+        return {
+            "status": "rejected",
+            "order_id": str(result["order_id"]) if result["order_id"] else None,
+            "error": result["error_code"] or result["execution_type"] or "order rejected",
+        }
+
+    def cancel_order(self, order_id: str) -> bool:
+        req = _oa.ProtoOACancelOrderReq(ctidTraderAccountId=self.ctid, orderId=int(order_id))
+        try:
+            result = self._s.await_execution(req)
+        except _CTraderError:
+            return False
+        return result["execution_type"] == "ORDER_CANCELLED"
+
+
+def open_trading_session() -> Optional[TradingSession]:
+    """Authed trading session for the execution desk, or None when
+    no access token is available yet (account holder has not
+    completed the Connect flow). Raises _CTraderError on transport
+    or auth failures so the desk can record them honestly."""
+    token = get_access_token()
+    if not token:
+        return None
+    session, chosen, _accounts = _authed_session(token)
+    return TradingSession(session, chosen.ctidTraderAccountId)
 
 
 # ---------------------------------------------------------------------------
 # Snapshot
 # ---------------------------------------------------------------------------
 
-def _split_symbol(symbol: str) -> Tuple[str, str]:
-    s = str(symbol or "")
-    return (s[:3], s[3:6]) if len(s) >= 6 else (s, "")
-
-
-def _pnl_home(symbol: str, currency: str, units: float, entry: Optional[float], current: Optional[float], is_long: bool) -> Optional[float]:
-    """Unrealized P&L in the account currency, computed from the live
-    quote: exact when the quote currency is the account currency,
-    price-converted for USDJPY-style symbols, else None."""
-    if entry is None or current is None:
-        return None
-    diff = (current - entry) if is_long else (entry - current)
-    base, quote = _split_symbol(symbol)
-    if quote == currency:
-        return diff * units
-    if base == currency and current:
-        return diff * units / current
-    return None
-
-
-def _risk_home(symbol: str, currency: str, units: float, entry: Optional[float], stop: Optional[float], current: Optional[float]) -> Optional[float]:
+def _risk_home(symbol: str, account_currency: str, units: float, entry: Optional[float], stop: Optional[float], current: Optional[float]) -> Optional[float]:
+    """Dollar risk at the stop in the account currency — same rule as
+    the other broker views: exact when the quote currency is the
+    account currency, price-converted for USDJPY-style symbols,
+    otherwise None rather than a guess."""
     if entry is None or stop is None:
         return None
     dist = abs(entry - stop)
-    base, quote = _split_symbol(symbol)
-    if quote == currency:
+    s = str(symbol or "")
+    if len(s) < 6:
+        return None
+    base, quote = s[:3], s[3:6]
+    if quote == account_currency:
         return abs(units) * dist
-    if base == currency and current:
+    if base == account_currency and current:
         return abs(units) * dist / current
     return None
 
 
-def _fix_time_to_iso(value: Optional[str]) -> Optional[str]:
-    if not value:
-        return None
+def _iso_ms(ms: Any) -> Optional[str]:
     try:
-        dt = datetime.strptime(value.split(".")[0], "%Y%m%d-%H:%M:%S").replace(tzinfo=timezone.utc)
-        return dt.isoformat()
-    except ValueError:
+        v = int(ms)
+    except (TypeError, ValueError):
         return None
+    if v <= 0:
+        return None
+    return datetime.fromtimestamp(v / 1000.0, tz=timezone.utc).isoformat()
 
 
-_ORD_TYPES = {"1": "MARKET", "2": "LIMIT", "3": "STOP", "4": "STOP_LIMIT"}
-_TIF = {"1": "GTC", "3": "IOC", "6": "GTD"}
-_ORD_STATUS = {"0": "NEW", "1": "PARTIALLY_FILLED"}
-
-
-def fetch_snapshot(
-    trade_factory: Optional[Callable[[], Any]] = None,
-    quote_factory: Optional[Callable[[], Any]] = None,
-) -> Dict[str, Any]:
+def fetch_snapshot(session_factory: Optional[Callable[[str], Any]] = None, access_token: Optional[str] = None) -> Dict[str, Any]:
     cfg = _config()
-    sender = cfg["sender"] or ""
-    parts = sender.split(".")
-    environment = parts[0] if parts else "demo"
-    broker = parts[1] if len(parts) > 1 else None
-    login = parts[2] if len(parts) > 2 else cfg["username"]
+    demo = cfg["environment"] != "live"
     base: Dict[str, Any] = {
         "available": False,
         "reason": None,
-        "practice": environment != "live",
+        "practice": demo,
         "fetched_at": datetime.now(timezone.utc).isoformat(),
         "account": None,
         "positions": [],
         "orders": [],
     }
-    if not _configured(cfg):
+    if not cfg["client_id"] or not cfg["client_secret"]:
         base["reason"] = "not_configured"
         return base
 
-    trade = None
-    quote = None
     try:
-        trade = trade_factory() if trade_factory else _open_session(cfg, "TRADE")
-        raw_positions = trade.positions()
-        raw_orders = trade.orders()
+        token = access_token or get_access_token()
+    except _CTraderError as exc:
+        base["reason"] = exc.reason
+        return base
+    if not token:
+        base["reason"] = "not_authorized"
+        return base
 
-        needed_ids = set()
-        for msg in raw_positions:
-            sid = first(msg, "55")
-            if sid:
-                needed_ids.add(int(sid))
-        for msg in raw_orders:
-            sid = first(msg, "55")
-            if sid:
-                needed_ids.add(int(sid))
+    session = None
+    try:
+        if session_factory is not None:
+            session, chosen, _accounts = session_factory(token)
+            ctid = chosen.ctidTraderAccountId
+            is_live = bool(chosen.isLive)
+            login = chosen.traderLogin
+        else:
+            session, chosen, _accounts = _authed_session(token)
+            ctid = chosen.ctidTraderAccountId
+            is_live = bool(chosen.isLive)
+            login = chosen.traderLogin
 
-        quote = quote_factory() if quote_factory else _open_session(cfg, "QUOTE")
-        symbols = quote.security_list()
-        raw_quotes = quote.quotes(sorted(needed_ids)) if needed_ids else {}
+        trader = session.call(_oa.ProtoOATraderReq(ctidTraderAccountId=ctid)).trader
+        money_digits = trader.moneyDigits or 2
+        money_scale = float(10 ** money_digits)
+        balance = trader.balance / money_scale
 
-        currency = cfg["currency"]
+        currency = "USD"
+        try:
+            assets = session.call(_oa.ProtoOAAssetListReq(ctidTraderAccountId=ctid)).asset
+            for asset in assets:
+                if asset.assetId == trader.depositAssetId:
+                    currency = asset.name or currency
+                    break
+        except _CTraderError:
+            pass
+
+        reconcile = session.call(_oa.ProtoOAReconcileReq(ctidTraderAccountId=ctid))
+        raw_positions = list(reconcile.position)
+        raw_orders = list(reconcile.order)
+
+        symbols = session.call(_oa.ProtoOASymbolsListReq(ctidTraderAccountId=ctid)).symbol
+        names = {s.symbolId: s.symbolName for s in symbols}
+
+        needed_ids = sorted(
+            {p.tradeData.symbolId for p in raw_positions} | {o.tradeData.symbolId for o in raw_orders}
+        )
+        digits: Dict[int, int] = {}
+        for sid in needed_ids:
+            try:
+                detail = session.call(_oa.ProtoOASymbolByIdReq(ctidTraderAccountId=ctid, symbolId=[sid]))
+                for sym in detail.symbol:
+                    digits[sym.symbolId] = sym.digits or 2
+            except _CTraderError:
+                pass
+
+        pnl_by_position: Dict[int, float] = {}
+        if raw_positions:
+            try:
+                pnl_res = session.call(_oa.ProtoOAGetPositionUnrealizedPnLReq(ctidTraderAccountId=ctid))
+                pnl_scale = float(10 ** (pnl_res.moneyDigits or money_digits))
+                for entry in pnl_res.positionUnrealizedPnL:
+                    pnl_by_position[entry.positionId] = entry.netUnrealizedPnL / pnl_scale
+            except _CTraderError:
+                pass
+
+        raw_spots = session.get_spots(ctid, needed_ids) if needed_ids else {}
+
         positions: List[Dict[str, Any]] = []
         total_risk = 0.0
         any_risk = False
         total_unreal = 0.0
-        all_priced = True
-        for msg in raw_positions:
-            if first(msg, "728") != "0":
-                continue
-            sid = int(first(msg, "55") or 0)
-            name = symbols.get(sid, (str(sid), 2))[0]
-            long_qty = float(first(msg, "704") or 0)
-            short_qty = float(first(msg, "705") or 0)
-            is_long = long_qty > 0
-            units = long_qty if is_long else short_qty
-            if units == 0:
-                continue
-            entry = float(first(msg, "730")) if first(msg, "730") else None
-            stop = float(first(msg, "1002")) if first(msg, "1002") else None
-            tp = float(first(msg, "1000")) if first(msg, "1000") else None
-            bid, ask = raw_quotes.get(sid, (None, None))
+        margin_used = 0.0
+        for p in raw_positions:
+            sid = p.tradeData.symbolId
+            name = names.get(sid, str(sid))
+            side_name = _oam.ProtoOATradeSide.Name(p.tradeData.tradeSide)
+            is_long = side_name == "BUY"
+            units = abs(p.tradeData.volume) / 100.0
+            scale = float(10 ** digits.get(sid, 2))
+            bid_raw, ask_raw = raw_spots.get(sid, (None, None))
+            bid = bid_raw / scale if bid_raw else None
+            ask = ask_raw / scale if ask_raw else None
             current = bid if is_long else ask
-            unreal = _pnl_home(name, currency, units, entry, current, is_long)
-            if unreal is None:
-                all_priced = False
-            else:
+            stop = p.stopLoss if p.stopLoss else None
+            tp = p.takeProfit if p.takeProfit else None
+            unreal = pnl_by_position.get(p.positionId)
+            if unreal is not None:
                 total_unreal += unreal
-            risk = _risk_home(name, currency, units, entry, stop, current)
+            margin_used += (p.usedMargin or 0) / money_scale
+            risk = _risk_home(name, currency, units, p.price, stop, current)
             if risk is not None:
                 total_risk += risk
                 any_risk = True
@@ -587,7 +730,7 @@ def fetch_snapshot(
                     "symbol": name,
                     "side": "LONG" if is_long else "SHORT",
                     "units": units,
-                    "avg_price": entry,
+                    "avg_price": p.price,
                     "current_price": current,
                     "unrealized_pl": unreal,
                     "stop_price": stop,
@@ -596,86 +739,78 @@ def fetch_snapshot(
                 }
             )
 
-        orders: List[Dict[str, Any]] = []
-        for msg in raw_orders:
-            status = _ORD_STATUS.get(first(msg, "39") or "")
-            if status is None:
-                continue  # filled / cancelled / expired / rejected
-            sid = int(first(msg, "55") or 0)
-            name = symbols.get(sid, (str(sid), 2))[0]
-            price_raw = first(msg, "44") or first(msg, "99")
-            qty_raw = first(msg, "151") or first(msg, "38")
-            orders.append(
-                {
-                    "id": first(msg, "37") or "",
-                    "created_at": _fix_time_to_iso(first(msg, "60")),
-                    "instrument": name,
-                    "symbol": name,
-                    "type": _ORD_TYPES.get(first(msg, "40") or "", first(msg, "40") or ""),
-                    "side": "BUY" if first(msg, "54") == "1" else "SELL",
-                    "units": float(qty_raw) if qty_raw else 0.0,
-                    "price": float(price_raw) if price_raw else None,
-                    "stop_loss_price": float(first(msg, "1002")) if first(msg, "1002") else None,
-                    "take_profit_price": float(first(msg, "1000")) if first(msg, "1000") else None,
-                    "time_in_force": _TIF.get(first(msg, "59") or "", first(msg, "59")),
-                    "state": status,
-                }
-            )
-
+        equity = balance + total_unreal
         login_str = str(login or "")
         base["account"] = {
             "id_masked": ("••••" + login_str[-4:]) if len(login_str) >= 4 else "••••",
-            "alias": broker,
+            "alias": trader.brokerName or None,
             "login": login,
-            "is_live": environment == "live",
+            "is_live": is_live,
             "currency": currency,
-            # FIX cannot report balance / equity / margin (Spotware
-            # limitation) — None, rendered as "not exposed by FIX".
-            "balance": None,
-            "nav": None,
-            "margin_used": None,
-            "margin_available": None,
-            "unrealized_pl": total_unreal if (positions and all_priced) else (0.0 if not positions else None),
+            "balance": balance,
+            "nav": equity,
+            "margin_used": margin_used,
+            "margin_available": equity - margin_used,
+            "unrealized_pl": total_unreal,
             "realized_pl": None,
             "open_position_count": len(positions),
             "open_trade_count": len(positions),
-            "pending_order_count": len(orders),
+            "pending_order_count": len(raw_orders),
             "open_risk_dollars": total_risk if any_risk else None,
-            "max_leverage": None,
-            "swap_free": None,
+            "max_leverage": (trader.maxLeverage / 100.0) if trader.maxLeverage else None,
+            "swap_free": bool(trader.swapFree),
         }
         base["positions"] = positions
+
+        orders: List[Dict[str, Any]] = []
+        for o in raw_orders:
+            status = _oam.ProtoOAOrderStatus.Name(o.orderStatus)
+            if any(bad in status for bad in ("FILLED", "CANCELLED", "EXPIRED", "REJECTED")):
+                continue
+            sid = o.tradeData.symbolId
+            name = names.get(sid, str(sid))
+            price = o.limitPrice or o.stopPrice or None
+            orders.append(
+                {
+                    "id": str(o.orderId),
+                    "created_at": _iso_ms(o.utcLastUpdateTimestamp),
+                    "instrument": name,
+                    "symbol": name,
+                    "type": _oam.ProtoOAOrderType.Name(o.orderType),
+                    "side": "BUY" if _oam.ProtoOATradeSide.Name(o.tradeData.tradeSide) == "BUY" else "SELL",
+                    "units": abs(o.tradeData.volume) / 100.0,
+                    "price": price,
+                    "stop_loss_price": o.stopLoss if o.stopLoss else None,
+                    "take_profit_price": o.takeProfit if o.takeProfit else None,
+                    "time_in_force": _oam.ProtoOATimeInForce.Name(o.timeInForce) if o.HasField("timeInForce") else None,
+                    "state": status.replace("ORDER_STATUS_", ""),
+                }
+            )
         base["orders"] = orders
         base["available"] = True
         return base
-    except _FixError as exc:
+    except _CTraderError as exc:
         base["reason"] = exc.reason
-        if exc.detail:
-            base["detail"] = exc.detail
         return base
     except Exception:
         base["reason"] = "error"
         return base
     finally:
-        for s in (trade, quote):
-            if s is not None:
-                try:
-                    s.close()
-                except Exception:
-                    pass
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
 
 
 def get_snapshot(force: bool = False) -> Dict[str, Any]:
     """Cached, serialized snapshot access for the dashboard.
 
-    Fetches are serialized with a lock: two overlapping polls must
-    never open competing FIX sessions under the same SenderCompID,
-    because cServer drops the duplicate logon — the original cause
-    of F4 alternating between live data and "unreachable". A failed
-    fetch is retried once after a pause; if it still fails and a
-    previous good snapshot exists, that snapshot is served with
-    "stale": True (its fetched_at shows its real age) instead of
-    blanking the page."""
+    Fetches are serialized with a lock so overlapping polls never
+    run competing Open API sessions. A failed fetch is retried once;
+    if it still fails and a previous good snapshot exists, that
+    snapshot is served with "stale": True (its fetched_at shows its
+    real age) instead of blanking the page."""
     global _last_good
     now = time.monotonic()
     if not force and _cache["data"] is not None and (now - float(_cache["at"])) < CORE_TTL_SECONDS:
@@ -686,7 +821,7 @@ def get_snapshot(force: bool = False) -> Dict[str, Any]:
             return _cache["data"]
         data = fetch_snapshot()
         if not data.get("available"):
-            time.sleep(1.5)
+            time.sleep(1.0)
             data = fetch_snapshot()
         if data.get("available"):
             _cache["at"] = time.monotonic()
@@ -697,7 +832,5 @@ def get_snapshot(force: bool = False) -> Dict[str, Any]:
             stale = dict(_last_good)
             stale["stale"] = True
             stale["reason"] = data.get("reason")
-            if data.get("detail"):
-                stale["detail"] = data["detail"]
             return stale
         return data
