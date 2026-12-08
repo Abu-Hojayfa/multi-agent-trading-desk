@@ -69,6 +69,62 @@ def _fmt_price(value: float, digits: int) -> str:
     return f"{value:.{digits}f}"
 
 
+# A rescaled quote that sits a power of ten away from the
+# blueprint entry is a SCALE error, not market drift (run #18:
+# BTCUSD read ~1000x high, "entry drift 99615.09%"). Real prices
+# cannot move 10x+ intraday for these symbols, so a cp/entry
+# ratio outside this band is never genuine drift.
+_QUOTE_SCALE_BAND = (0.1, 10.0)
+# After a power-of-ten correction the quote must land inside this
+# band around the entry to be trusted: adjacent powers of ten are
+# 10x apart, so at most one correction can land in the band, and a
+# non-power-of-ten error (e.g. 500x) lands in none.
+_QUOTE_CORRECT_BAND = (0.8, 1.25)
+
+
+def _sanitize_quote(cp: Optional[float], entry: float, *, symbol: str, digits: Optional[int]) -> Tuple[Optional[float], Optional[str]]:
+    """Guard the live quote against a power-of-ten scale error.
+
+    Returns (cp_to_use, note). A quote inside the sane band is
+    returned unchanged with no note. A quote a power of ten away
+    from the entry is auto-corrected to the unique scale that lands
+    near the entry (note describes the correction). A quote no
+    power of ten brings near the entry is treated as unavailable
+    (None — the order then stages on its blueprint levels, exactly
+    as with no quote at all) and the note says why. Either way a
+    ~1000x-off quote can never again reach the drift guard and be
+    recorded as a fake SKIPPED_STALE."""
+    if cp is None or entry is None or entry <= 0:
+        return cp, None
+    ratio = cp / entry
+    if _QUOTE_SCALE_BAND[0] < ratio < _QUOTE_SCALE_BAND[1]:
+        return cp, None
+    digits_txt = str(digits) if digits else "unknown"
+    best: Optional[Tuple[int, float]] = None
+    for k in sorted(range(-6, 7), key=lambda kk: (abs(kk), kk)):
+        if k == 0:
+            continue
+        corrected = cp / (10.0 ** k)
+        r = corrected / entry
+        if _QUOTE_CORRECT_BAND[0] <= r <= _QUOTE_CORRECT_BAND[1]:
+            if best is None or abs(math.log10(r)) < abs(math.log10(best[1] / entry)):
+                best = (k, corrected)
+    if best is not None:
+        k, corrected = best
+        note = (
+            f"quote scale corrected by 10**{-k}: rescaled quote {cp:,.2f} "
+            f"({ratio:,.2f}x the entry {entry:,.2f}) -> {corrected:,.2f} "
+            f"(digits={digits_txt}) — scale error, not drift"
+        )
+        return corrected, note
+    note = (
+        f"quote scale unreliable: rescaled quote {cp:,.2f} is {ratio:,.1f}x "
+        f"the entry {entry:,.2f} (digits={digits_txt}); no power-of-ten "
+        f"correction lands near the entry — staging on blueprint levels"
+    )
+    return None, note
+
+
 class CTraderExecutionDesk:
     """Stages bracket entries on the cTrader demo via the Open API."""
 
@@ -210,6 +266,24 @@ class CTraderExecutionDesk:
 
             pending_desk = [p for p in session.pending_orders() if self._is_desk_order(p)]
 
+            # One self-diagnosing line per staged symbol: the
+            # display digits from detail and the rescaled live
+            # quote, so the next run's log shows the scale directly
+            # instead of hiding it behind a drift percentage.
+            _logged_symbols: set = set()
+            for order in orders:
+                _sym = str(order.ticker or "").upper().strip()
+                if _sym in _logged_symbols or _sym not in name_to_info:
+                    continue
+                _logged_symbols.add(_sym)
+                _info = name_to_info[_sym]
+                _bid, _ask = raw_quotes.get(_info["id"], (None, None))
+                print(
+                    f"[cTrader Staging] {_sym}: digits={_info.get('digits')}, "
+                    f"quote bid={_bid} ask={_ask}",
+                    flush=True,
+                )
+
             seen: set = set()
             for order in orders:
                 record = self._stage_one(
@@ -278,6 +352,13 @@ class CTraderExecutionDesk:
             "symbol_id": kw.get("symbol_id"),
             "reason": kw.get("reason"),
             "payload": kw.get("payload"),
+            # Scale-trust diagnostics: the display digits from
+            # detail (None when unknown), the live quote actually
+            # evaluated (after any scale correction), and the
+            # correction note, if one was applied.
+            "digits": kw.get("digits"),
+            "quote": kw.get("quote"),
+            "scale_correction": kw.get("scale_correction"),
         }
         return rec
 
@@ -303,7 +384,13 @@ class CTraderExecutionDesk:
             return self._record(order, "UNSUPPORTED", reason=f"symbol '{symbol}' not available on the cTrader account")
         info = name_to_info[symbol]
         symbol_id = info["id"]
-        digits = int(info.get("digits") or 5)
+        # digits is DISPLAY precision (for rounding order prices
+        # only) — never a quote scale. A missing/0 value means
+        # unknown; the rounding fallback is 5, the finest display
+        # precision among desk symbols, which can only add
+        # precision, never rescale a price.
+        raw_digits = info.get("digits")
+        digits = int(raw_digits) if isinstance(raw_digits, (int, float)) and raw_digits > 0 else 5
 
         # Signal age guard (same limit as Alpaca staging).
         staged_dt = None
@@ -338,12 +425,20 @@ class CTraderExecutionDesk:
         entry = float(order.entry_price)
         sl = float(order.stop_loss)
         tp = float(order.take_profit_1)
+        # Scale-trust layer: a quote a power of ten away from the
+        # entry is a scale error, not drift — correct it when the
+        # entry lets the scale be derived, or drop the quote and
+        # stage on blueprint levels. The drift guard below then
+        # only ever sees a sane-scale quote.
+        cp, scale_note = _sanitize_quote(cp, entry, symbol=symbol, digits=raw_digits if isinstance(raw_digits, (int, float)) and raw_digits > 0 else None)
+        if scale_note is not None:
+            print(f"[cTrader Staging] {symbol}: {scale_note}", flush=True)
         if cp is not None:
             if (action == "BUY" and cp <= sl) or (action == "SELL" and cp >= sl):
-                return self._record(order, "SKIPPED_STALE", reason=f"stop loss {sl} already breached at market {cp}")
+                return self._record(order, "SKIPPED_STALE", reason=f"stop loss {sl} already breached at market {cp}", digits=raw_digits, quote=cp, scale_correction=scale_note)
             drift = abs(cp - entry) / max(entry, 1e-9)
             if drift > float(risk_cfg.max_entry_drift_pct):
-                return self._record(order, "SKIPPED_STALE", reason=f"entry drift {drift*100:.2f}% exceeds limit {float(risk_cfg.max_entry_drift_pct)*100:.2f}%")
+                return self._record(order, "SKIPPED_STALE", reason=f"entry drift {drift*100:.2f}% exceeds limit {float(risk_cfg.max_entry_drift_pct)*100:.2f}%", digits=raw_digits, quote=cp, scale_correction=scale_note)
 
         # Quantize quantity down to the broker's step — never up —
         # and respect the broker minimum.
@@ -351,13 +446,13 @@ class CTraderExecutionDesk:
         min_units = float(info.get("min_units") or 0) or step
         qty = math.floor(float(order.quantity) / step) * step
         if qty < min_units:
-            return self._record(order, "REJECTED", reason=f"quantity {order.quantity} below cTrader minimum {min_units:g} units for {symbol}")
+            return self._record(order, "REJECTED", reason=f"quantity {order.quantity} below cTrader minimum {min_units:g} units for {symbol}", digits=raw_digits, quote=cp, scale_correction=scale_note)
 
         entry_r = round(entry, digits)
         sl_r = round(sl, digits)
         tp_r = round(tp, digits)
         if not ((action == "BUY" and sl_r < entry_r < tp_r) or (action == "SELL" and tp_r < entry_r < sl_r)):
-            return self._record(order, "REJECTED", reason="rounded bracket levels are not ordered (sl < entry < tp for BUY)")
+            return self._record(order, "REJECTED", reason="rounded bracket levels are not ordered (sl < entry < tp for BUY)", digits=raw_digits, quote=cp, scale_correction=scale_note)
 
         qty_str = str(int(qty)) if float(qty).is_integer() else str(qty)
         cl_ord_id = (
@@ -386,12 +481,12 @@ class CTraderExecutionDesk:
                 client_order_id=cl_ord_id,
             )
         except _CTraderError as exc:
-            return self._record(order, "REJECTED", reason=f"Open API session: {exc.reason}", cl_ord_id=cl_ord_id, symbol_id=symbol_id, payload=payload)
+            return self._record(order, "REJECTED", reason=f"Open API session: {exc.reason}", cl_ord_id=cl_ord_id, symbol_id=symbol_id, payload=payload, digits=raw_digits, quote=cp, scale_correction=scale_note)
         if result.get("status") == "accepted":
-            return self._record(order, "SUBMITTED", cl_ord_id=cl_ord_id, broker_order_id=result.get("order_id"), symbol_id=symbol_id, payload=payload)
+            return self._record(order, "SUBMITTED", cl_ord_id=cl_ord_id, broker_order_id=result.get("order_id"), symbol_id=symbol_id, payload=payload, digits=raw_digits, quote=cp, scale_correction=scale_note)
         if result.get("status") == "rejected":
-            return self._record(order, "REJECTED", reason=result.get("error") or "order rejected", cl_ord_id=cl_ord_id, symbol_id=symbol_id, payload=payload)
-        return self._record(order, "UNCONFIRMED", reason=result.get("error") or "no execution event — check F4", cl_ord_id=cl_ord_id, symbol_id=symbol_id, payload=payload)
+            return self._record(order, "REJECTED", reason=result.get("error") or "order rejected", cl_ord_id=cl_ord_id, symbol_id=symbol_id, payload=payload, digits=raw_digits, quote=cp, scale_correction=scale_note)
+        return self._record(order, "UNCONFIRMED", reason=result.get("error") or "no execution event — check F4", cl_ord_id=cl_ord_id, symbol_id=symbol_id, payload=payload, digits=raw_digits, quote=cp, scale_correction=scale_note)
 
     @staticmethod
     def _write(results: List[Dict[str, Any]], output_path: Optional[Path]) -> None:

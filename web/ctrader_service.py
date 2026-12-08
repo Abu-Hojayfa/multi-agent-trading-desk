@@ -553,6 +553,21 @@ def execution_configured() -> bool:
 DESK_SPOT_SYMBOLS = frozenset({"XAUUSD", "EURUSD", "BTCUSD", "USTEC", "US30"})
 
 
+# Spot-event prices (ProtoOASpotEvent bid/ask) are encoded on the
+# wire in FIXED 1/100000 units for every symbol — protocol value
+# 123000 means 1.23, whatever the symbol. ProtoOASymbol.digits is
+# only the DISPLAY precision (BTCUSD shows 2 decimals, EURUSD 5);
+# it is NOT the wire scale. Rescaling ticks by 10**digits was the
+# run #16 / run #18 BTCUSD defect: BTCUSD's detail returns
+# digits=2, so its ticks divided by 10**2 read ~1000x high and
+# tripped the entry-drift guard ("entry drift 99615.09%" in run
+# #18, reproduced exactly in /tmp/repro_btcusd_scale.py). EURUSD
+# only ever worked by coincidence (5 == the wire scale); XAUUSD
+# (digits=2) had the identical latent defect. Never rescale a
+# quote by digits.
+SPOT_WIRE_SCALE = 100000.0
+
+
 class TradingSession:
     """Plain-values adapter over an authed Open API session, used by
     the execution desk so it never touches protobuf directly.
@@ -562,7 +577,6 @@ class TradingSession:
     def __init__(self, session: _Session, ctid: int):
         self._s = session
         self.ctid = ctid
-        self._digits: Dict[int, int] = {}
 
     def close(self) -> None:
         self._s.close()
@@ -573,14 +587,12 @@ class TradingSession:
         Full detail (digits, volume steps) is fetched ONLY for the
         symbols the desk can stage (`only`, defaulting to
         DESK_SPOT_SYMBOLS): the account lists 1000+ symbols, so a
-        detail call per symbol is slow and failure-prone. Worse, a
-        failed detail call used to leave a GUESSED digit count (2)
-        behind, and spots() then rescaled that symbol's quotes by
-        the wrong power of ten — in run #16 BTCUSD's mid read
-        ~1000x high and tripped the entry-drift guard as
-        SKIPPED_STALE. Now a symbol whose detail did not arrive
-        simply has no digits entry, and spots() reports its quotes
-        as unavailable instead of inventing a scale."""
+        detail call per symbol is slow and failure-prone. The
+        detail's `digits` is the symbol's DISPLAY precision only —
+        it feeds order-price rounding in the desk, never a quote
+        rescale (spot ticks are fixed 1/100000 wire units; see
+        SPOT_WIRE_SCALE). A 0/None digits value means UNKNOWN and
+        is stored as such — never guessed."""
         wanted = {str(n).upper() for n in (only if only is not None else DESK_SPOT_SYMBOLS)}
         out: Dict[str, Dict[str, Any]] = {}
         light = self._s.call(_oa.ProtoOASymbolsListReq(ctidTraderAccountId=self.ctid)).symbol
@@ -592,10 +604,13 @@ class TradingSession:
             try:
                 detail = self._s.call(_oa.ProtoOASymbolByIdReq(ctidTraderAccountId=self.ctid, symbolId=[info["id"]]))
                 for sym in detail.symbol:
-                    self._digits[sym.symbolId] = sym.digits or 2
+                    # digits is display precision only (see
+                    # SPOT_WIRE_SCALE): a 0/None value means the
+                    # precision is unknown — never guessed as 2.
+                    if sym.digits:
+                        info["digits"] = sym.digits
                     info.update(
                         {
-                            "digits": sym.digits or 2,
                             "min_units": (sym.minVolume or 0) / 100.0,
                             "step_units": (sym.stepVolume or 0) / 100.0,
                             "max_units": (sym.maxVolume or 0) / 100.0,
@@ -607,18 +622,16 @@ class TradingSession:
         return out
 
     def spots(self, symbol_ids: List[int]) -> Dict[int, Tuple[Optional[float], Optional[float]]]:
+        """Rescale raw spot ticks to prices.
+
+        Raw tick ints are in fixed 1/100000 wire units for every
+        symbol (SPOT_WIRE_SCALE) — the symbol's display digits play
+        no part in the rescale. A symbol with no spot event in the
+        window is simply absent from the result."""
         raw = self._s.get_spots(self.ctid, symbol_ids)
         out: Dict[int, Tuple[Optional[float], Optional[float]]] = {}
         for sid, (bid, ask) in raw.items():
-            digits = self._digits.get(sid)
-            if digits is None:
-                # No trustworthy scale for this symbol (its detail
-                # fetch never landed): the quote is unavailable,
-                # never rescaled with a guessed power of ten.
-                out[sid] = (None, None)
-                continue
-            scale = float(10 ** digits)
-            out[sid] = (bid / scale if bid else None, ask / scale if ask else None)
+            out[sid] = (bid / SPOT_WIRE_SCALE if bid else None, ask / SPOT_WIRE_SCALE if ask else None)
         return out
 
     def pending_orders(self) -> List[Dict[str, Any]]:
@@ -798,14 +811,6 @@ def fetch_snapshot(session_factory: Optional[Callable[[str], Any]] = None, acces
         needed_ids = sorted(
             {p.tradeData.symbolId for p in raw_positions} | {o.tradeData.symbolId for o in raw_orders}
         )
-        digits: Dict[int, int] = {}
-        for sid in needed_ids:
-            try:
-                detail = session.call(_oa.ProtoOASymbolByIdReq(ctidTraderAccountId=ctid, symbolId=[sid]))
-                for sym in detail.symbol:
-                    digits[sym.symbolId] = sym.digits or 2
-            except _CTraderError:
-                pass
 
         pnl_by_position: Dict[int, float] = {}
         if raw_positions:
@@ -830,7 +835,10 @@ def fetch_snapshot(session_factory: Optional[Callable[[str], Any]] = None, acces
             side_name = _oam.ProtoOATradeSide.Name(p.tradeData.tradeSide)
             is_long = side_name == "BUY"
             units = abs(p.tradeData.volume) / 100.0
-            scale = float(10 ** digits.get(sid, 2))
+            # Raw spot ticks are fixed 1/100000 wire units for
+            # every symbol (SPOT_WIRE_SCALE) — never rescaled by
+            # the symbol's display digits (see TradingSession).
+            scale = SPOT_WIRE_SCALE
             bid_raw, ask_raw = raw_spots.get(sid, (None, None))
             bid = bid_raw / scale if bid_raw else None
             ask = ask_raw / scale if ask_raw else None

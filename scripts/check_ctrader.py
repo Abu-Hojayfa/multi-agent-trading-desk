@@ -64,7 +64,18 @@ def main() -> int:
         print(f"symbols:    {len(table)} listed; tradable with detail: {with_digits}")
         missing = [n for n in tradable if n not in with_digits]
         if missing:
-            print(f"WARNING:    no symbol detail for {missing} — their quotes will read as unavailable")
+            # Missing detail only means order prices round to 5
+            # decimals for these symbols; spot quotes do not depend
+            # on detail (fixed 1/100000 wire units).
+            print(f"WARNING:    no symbol detail for {missing} — order prices will round to 5 decimals for these")
+        quotes = session.spots([table[n]["id"] for n in tradable]) if tradable else {}
+        for n in tradable:
+            bid, ask = quotes.get(table[n]["id"], (None, None))
+            d = table[n].get("digits")
+            if bid is None and ask is None:
+                print(f"quote:      {n}: digits={d} — no spot quote")
+            else:
+                print(f"quote:      {n}: digits={d} bid={bid} ask={ask}")
     finally:
         session.close()
     return 0

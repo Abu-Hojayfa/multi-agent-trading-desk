@@ -258,20 +258,25 @@ def test_stage_orders_prints_on_session_failure(tmp_path, capsys):
 
 
 # ------------------------------------------------------------------
-# BTCUSD drift regression (run #16, 2026-12-07): BTCUSD was recorded
-# SKIPPED_STALE with "entry drift 99589.99%" because the live quote
-# had been rescaled ~1000x by a guessed digit count in
-# TradingSession (fixed there — see test_ctrader_api.py). At the desk
-# level the contract is: no quote (None) means the guards have
-# nothing to evaluate and the order stages; a genuinely absurd quote
-# still trips the drift guard — the guard itself is unchanged.
+# BTCUSD drift regression (runs #16/#18, 2026-12-07/08): BTCUSD was
+# recorded SKIPPED_STALE with "entry drift 99589.99%" / "99615.09%"
+# because spot ticks (fixed 1/100000 wire units) were divided by
+# 10**digits, and BTCUSD's detail digits=2 is display precision
+# only. The wire scale is now fixed at 10**5, so the quote comes
+# out right; the desk ALSO sanity-checks any quote against the
+# blueprint entry — a power-of-ten scale error is corrected when
+# the entry lets the scale be derived, or the quote is dropped and
+# the order stages on blueprint levels. Either way a ~1000x-off
+# quote can never again be recorded as a fake SKIPPED_STALE, and
+# the drift guard itself is unchanged for sane-scale quotes.
 # ------------------------------------------------------------------
 
 
 class BtcSession(FakeTradingSession):
     def symbols(self):
         out = super().symbols()
-        out["BTCUSD"] = {"id": 223, "digits": 5, "min_units": 0.01, "step_units": 0.01, "max_units": 100.0}
+        # Live detail returns digits=2 for BTCUSD (display).
+        out["BTCUSD"] = {"id": 223, "digits": 2, "min_units": 0.01, "step_units": 0.01, "max_units": 100.0}
         return out
 
 
@@ -287,15 +292,50 @@ def test_stage_btcusd_submits_when_quote_unavailable(tmp_path):
     assert session.placed[0]["volume_units"] == pytest.approx(0.48)  # floored to the 0.01 step
 
 
-def test_stage_btcusd_guard_still_fires_on_misscaled_quote(tmp_path):
-    # The mid the old rescale produced in run #16 (~1000x the real
-    # ~47,399.66): a ~99,590% drift. The guard must still reject a
-    # quote this far from the entry — it was never the guard that
-    # was wrong, it was the price fed to it.
-    session = BtcSession(spots={223: (47399660.0, 47400340.0)})
+def test_stage_btcusd_guard_fires_on_genuine_drift(tmp_path, capsys):
+    # Correct-scale quote ~5.3% above the entry: genuine drift, and
+    # the guard must still reject it — the guard is unchanged for
+    # sane-scale quotes.
+    session = BtcSession(spots={223: (50000.0, 50100.0)})
     (rec,) = desk(session).stage_orders([_btc_order()], now_utc=NOW, output_path=tmp_path / "s.json")
     assert rec["status"] == "SKIPPED_STALE"
-    assert "entry drift 99589.9" in rec["reason"]
+    assert "entry drift 5.26%" in rec["reason"]
+    assert rec.get("scale_correction") is None
+
+
+def test_stage_btcusd_misscaled_quote_is_corrected_not_skipped(tmp_path, capsys):
+    # The quote runs #16/#18's rescale produced (~1000x the real
+    # ~47,399.66): a power-of-ten scale error, not drift. The desk
+    # corrects the scale (10**-3) and stages; the correction is
+    # logged loudly and recorded on the record.
+    session = BtcSession(spots={223: (47399660.0, 47400340.0)})
+    (rec,) = desk(session).stage_orders([_btc_order()], now_utc=NOW, output_path=tmp_path / "s.json")
+    assert rec["status"] == "SUBMITTED"
+    assert rec.get("scale_correction") is not None
+    assert "scale corrected" in rec["scale_correction"]
+    assert "10**-3" in rec["scale_correction"]
+    out = capsys.readouterr().out
+    assert "quote scale corrected" in out
+    assert session.placed[0]["limit_price"] == pytest.approx(47547.41)
+
+
+def test_stage_btcusd_unfixable_scale_stages_on_blueprint(tmp_path, capsys):
+    # ~500x off the entry: no power of ten lands near the entry, so
+    # the quote is treated as unavailable and the order stages on
+    # its blueprint levels — never a fake SKIPPED_STALE.
+    session = BtcSession(spots={223: (23750000.0, 23760000.0)})
+    (rec,) = desk(session).stage_orders([_btc_order()], now_utc=NOW, output_path=tmp_path / "s.json")
+    assert rec["status"] == "SUBMITTED"
+    out = capsys.readouterr().out
+    assert "staging on blueprint levels" in out
+    assert rec.get("quote") is None
+
+
+def test_stage_orders_prints_symbol_digits_and_quote(tmp_path, capsys):
+    session = FakeTradingSession()
+    desk(session).stage_orders([make_order()], now_utc=NOW, output_path=tmp_path / "s.json")
+    out = capsys.readouterr().out
+    assert "[cTrader Staging] XAUUSD: digits=2, quote bid=2600.0 ask=2600.3" in out
 
 
 # ------------------------------------------------------------------

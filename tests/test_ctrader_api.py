@@ -89,8 +89,8 @@ class FakeSession:
         raise AssertionError(f"unexpected request {name}")
 
     def get_spots(self, ctid, symbol_ids):
-        # Raw ints scaled by symbol digits: XAUUSD 2650.00/2650.35, EURUSD 1.08490/1.08510.
-        return {41: (265000, 265035), 1: (108490, 108510)}
+        # Raw ints in fixed 1/100000 wire units: XAUUSD 2650.00/2650.35, EURUSD 1.08490/1.08510.
+        return {41: (265000000, 265035000), 1: (108490, 108510)}
 
     def close(self):
         self.closed = True
@@ -132,7 +132,7 @@ def test_snapshot_builds_positions_orders_and_risk():
     assert pos["side"] == "LONG"
     assert pos["units"] == 100.0  # volume 10000 is in cents of a unit
     assert pos["avg_price"] == 2600.0
-    assert pos["current_price"] == 2650.0  # bid, scaled by 2 digits
+    assert pos["current_price"] == 2650.0  # bid, fixed 1/100000 wire units
     assert pos["stop_price"] == 2590.0
     assert pos["take_profit_price"] == 2620.0
     assert pos["risk_dollars"] == 1000.0
@@ -454,18 +454,19 @@ def test_refresh_token_round_trip_via_mongo(monkeypatch, _fake_mongo):
 
 
 # ---------------------------------------------------------------------------
-# TradingSession symbol digits (run #16 BTCUSD defect)
+# TradingSession spot scale (runs #16/#18 BTCUSD defect, round 2)
 #
-# TradingSession.symbols() used to fetch ProtoOASymbolById detail
-# for EVERY symbol on the account (1000+ on IC Markets) and, when a
-# detail call failed, defaulted that symbol's digits to 2. spots()
-# then rescaled the symbol's raw quotes by 10^2 regardless of the
-# true scale: BTCUSD (true digits 5) read ~1000x high, and the
-# execution desk's entry-drift guard recorded SKIPPED_STALE with
-# "entry drift 99589.99%". Now detail is fetched only for the desk's
-# tradable symbols, and a symbol whose detail never landed has NO
-# digits — its quotes are reported unavailable, never rescaled with
-# a guessed power of ten.
+# Spot-event ticks (ProtoOASpotEvent bid/ask) are encoded on the wire
+# in FIXED 1/100000 units for every symbol (protocol value 123000
+# means 1.23). ProtoOASymbol.digits is only the DISPLAY precision
+# (BTCUSD shows 2 decimals, EURUSD 5) — it is NOT the wire scale.
+# Round 1 assumed the detail call FAILS for BTCUSD and that its
+# true digits are 5; run #18 proved both wrong: the detail call
+# succeeds live and returns digits=2, while the ticks are 10^5
+# scaled, so dividing by 10**digits read BTCUSD ~1000x high
+# ("entry drift 99615.09%"). spots() now always divides by 10**5;
+# detail digits only feed order-price rounding, and a 0/None digits
+# value means unknown, never guessed.
 # ---------------------------------------------------------------------------
 
 BTC_ID = 223
@@ -473,13 +474,15 @@ BTC_ID = 223
 
 class _FakeRawSession:
     """_Session-level fake for TradingSession. BTCUSD's detail call
-    fails (its digits never land); raw spot ints are scaled by each
-    symbol's TRUE digits (BTCUSD 5, EURUSD 5, XAUUSD 2)."""
+    fails (its digits never land) unless btc_detail_ok; live detail
+    returns digits=2 for BTCUSD (display precision). Raw spot ints
+    are in fixed 1/100000 wire units for every symbol."""
 
-    def __init__(self, btc_detail_ok=False):
+    def __init__(self, btc_detail_ok=False, btc_digits=2):
         self.detail_calls = []
         self.closed = False
         self._btc_detail_ok = btc_detail_ok
+        self._btc_digits = btc_digits
 
     def call(self, req):
         name = type(req).__name__
@@ -497,7 +500,7 @@ class _FakeRawSession:
             self.detail_calls.append(sid)
             if sid == BTC_ID and not self._btc_detail_ok:
                 raise ctrader_service._CTraderError("error", code="SYMBOL_NOT_FOUND")
-            digits = {41: 2, 1: 5, BTC_ID: 5}[sid]
+            digits = {41: 2, 1: 5, BTC_ID: self._btc_digits}[sid]
             return oa.ProtoOASymbolByIdRes(
                 symbol=[
                     oam.ProtoOASymbol(
@@ -512,8 +515,13 @@ class _FakeRawSession:
         raise AssertionError(f"unexpected request {name}")
 
     def get_spots(self, ctid, symbol_ids):
-        # BTC mid ~47,399.66 and EURUSD 1.08500/1.08520, at 5 digits.
-        raw = {BTC_ID: (4739966000, 4740034000), 1: (108500, 108520)}
+        # BTC mid ~47,399.66, EURUSD 1.08500/1.08520, XAUUSD
+        # 3757.10/3757.13 — raw ints in fixed 1/100000 wire units.
+        raw = {
+            BTC_ID: (4739966000, 4740034000),
+            1: (108500, 108520),
+            41: (375710000, 375713000),
+        }
         return {sid: raw[sid] for sid in symbol_ids if sid in raw}
 
     def close(self):
@@ -529,24 +537,43 @@ def test_trading_session_fetches_detail_only_for_desk_symbols():
     assert table["GBPUSD"] == {"id": 99}
 
 
-def test_trading_session_failed_detail_means_quote_unavailable_not_misscaled():
+def test_trading_session_spot_scale_is_fixed_wire_units():
+    # Run #18: BTCUSD's detail call SUCCEEDS live and returns
+    # digits=2 (display precision), yet its ticks are 1/100000
+    # wire units — dividing by 10**digits read ~1000x high. spots()
+    # now always divides by 10**5, so the quote is right whether
+    # or not the detail landed; a failed detail only leaves the
+    # display digits unknown.
     raw = _FakeRawSession()
     ts = ctrader_service.TradingSession(raw, CTID)
     table = ts.symbols()
-    assert "digits" not in table["BTCUSD"]  # detail failed: scale unknown
-    spots = ts.spots([BTC_ID, 1])
-    # Before the fix this was (47399660.0, 47400340.0) — the ~1000x
-    # quote behind run #16's "entry drift 99589.99%" SKIPPED_STALE.
-    assert spots[BTC_ID] == (None, None)
-    # Symbols whose detail landed still rescale exactly as before.
+    assert "digits" not in table["BTCUSD"]  # detail failed: precision unknown
+    spots = ts.spots([BTC_ID, 1, 41])
+    # Before the round-2 fix this was (47399660.0, 47400340.0) for
+    # BTCUSD — the ~1000x quote behind run #18's
+    # "entry drift 99615.09%" SKIPPED_STALE.
+    assert spots[BTC_ID] == (47399.66, 47400.34)
     assert spots[1] == (1.085, 1.0852)
+    # XAUUSD has the same latent defect (digits=2): its quote must
+    # also come out at the true scale, not 1000x high.
+    assert spots[41] == (3757.10, 3757.13)
 
 
 def test_trading_session_btc_scales_correctly_when_detail_lands():
     raw = _FakeRawSession(btc_detail_ok=True)
     ts = ctrader_service.TradingSession(raw, CTID)
     table = ts.symbols()
-    assert table["BTCUSD"]["digits"] == 5
+    # Live detail returns digits=2 (display); the wire scale is
+    # still fixed 1/100000, so the quote must come out right.
+    assert table["BTCUSD"]["digits"] == 2
+    assert ts.spots([BTC_ID])[BTC_ID] == (47399.66, 47400.34)
+
+
+def test_trading_session_zero_digits_means_unknown_not_two():
+    raw = _FakeRawSession(btc_detail_ok=True, btc_digits=0)
+    ts = ctrader_service.TradingSession(raw, CTID)
+    table = ts.symbols()
+    assert "digits" not in table["BTCUSD"]  # 0 means unknown, never guessed as 2
     assert ts.spots([BTC_ID])[BTC_ID] == (47399.66, 47400.34)
 
 
