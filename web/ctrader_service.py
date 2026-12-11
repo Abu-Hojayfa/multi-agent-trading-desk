@@ -657,6 +657,32 @@ class TradingSession:
             )
         return out
 
+    def open_positions(self) -> List[Dict[str, Any]]:
+        """Open positions on the account, whatever their origin.
+
+        Same reconcile path fetch_snapshot() reads positions from.
+        The desk checks this before staging so a new entry never
+        stacks onto exposure the account already holds (Dec 10:
+        second BTCUSD/XAUUSD entries staged while the previous
+        day's positions were still open). A position carries no
+        clientOrderId on the wire, so desk and manual positions
+        are indistinguishable here — total exposure per symbol is
+        what matters, so callers must not filter by origin."""
+        reconcile = self._s.call(_oa.ProtoOAReconcileReq(ctidTraderAccountId=self.ctid))
+        out: List[Dict[str, Any]] = []
+        for p in reconcile.position:
+            out.append(
+                {
+                    "position_id": str(p.positionId),
+                    "symbol_id": p.tradeData.symbolId,
+                    "side": "BUY" if _oam.ProtoOATradeSide.Name(p.tradeData.tradeSide) == "BUY" else "SELL",
+                    "units": abs(p.tradeData.volume) / 100.0,
+                    "avg_price": p.price or None,
+                    "label": p.tradeData.label or "",
+                }
+            )
+        return out
+
     def place_limit_order(
         self,
         *,

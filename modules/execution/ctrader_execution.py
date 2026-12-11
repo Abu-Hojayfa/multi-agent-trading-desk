@@ -9,9 +9,11 @@ Semantics deliberately match the Alpaca path:
   the SL/TP become attributes of the position when the entry
   fills — the same bracket economics.
 - One entry per symbol + side per run (duplicates are recorded as
-  SKIPPED_DUPLICATE, never silently dropped), plus a cross-run
-  guard: if a desk-tagged entry for the same symbol/side is
-  already working on the account, the new one is skipped too.
+  SKIPPED_DUPLICATE, never silently dropped), plus cross-run
+  guards: if ANY entry (either side, desk or manual) is already
+  working in the symbol, or ANY position (either side, desk or
+  manual) is already open in it, the new entry is skipped rather
+  than stacking exposure on top of it (Dec 10 stacking cascade).
 - Deterministic clientOrderId (``matd-...``) so the expiry sweep
   can recognise desk orders — and only desk orders — later.
 - Signal-age, stop-breach and entry-drift guards use the same
@@ -264,7 +266,17 @@ class CTraderExecutionDesk:
             staged_ids = [name_to_id[o.ticker.upper().strip()] for o in orders if o.ticker.upper().strip() in name_to_id]
             raw_quotes = session.spots(sorted(set(staged_ids))) if staged_ids else {}
 
-            pending_desk = [p for p in session.pending_orders() if self._is_desk_order(p)]
+            # All working entries, desk or manual: a manual pending
+            # order is the same exposure one step earlier, so it
+            # blocks staging exactly like a desk entry (the expiry
+            # sweep below still cancels desk orders only).
+            pending_entries = list(session.pending_orders())
+            # Open positions are fetched in the same session/try as
+            # the pending entries: if either fetch fails, the whole
+            # staging block fails (session-failed path below) and
+            # nothing is staged — never stage blind on a symbol the
+            # account may already hold.
+            open_positions = session.open_positions()
 
             # One self-diagnosing line per staged symbol: the
             # display digits from detail and the rescaled live
@@ -291,7 +303,8 @@ class CTraderExecutionDesk:
                     session=session,
                     name_to_info=name_to_info,
                     raw_quotes=raw_quotes,
-                    pending_desk=pending_desk,
+                    pending_entries=pending_entries,
+                    open_positions=open_positions,
                     seen=seen,
                     risk_cfg=risk_cfg,
                     now=now,
@@ -299,7 +312,7 @@ class CTraderExecutionDesk:
                 )
                 results.append(record)
                 if record["status"] == "SUBMITTED":
-                    pending_desk.append(
+                    pending_entries.append(
                         {
                             "order_id": record.get("broker_order_id") or "",
                             "client_order_id": record["cl_ord_id"],
@@ -369,7 +382,8 @@ class CTraderExecutionDesk:
         session: Any,
         name_to_info: Dict[str, Dict[str, Any]],
         raw_quotes: Dict[int, Any],
-        pending_desk: List[Dict[str, Any]],
+        pending_entries: List[Dict[str, Any]],
+        open_positions: List[Dict[str, Any]],
         seen: set,
         risk_cfg: Any,
         now: datetime,
@@ -410,10 +424,42 @@ class CTraderExecutionDesk:
         if dedupe_key in seen:
             return self._record(order, "SKIPPED_DUPLICATE", reason="one entry per symbol/side per run")
         seen.add(dedupe_key)
-        # ...and one already-working desk entry per symbol + side.
-        for p in pending_desk:
-            if p["symbol_id"] == symbol_id and p["side"] == action:
-                return self._record(order, "SKIPPED_DUPLICATE", reason="a desk entry for this symbol/side is already working on cTrader")
+        # ...and one already-working entry per symbol, either side,
+        # desk or manual: opposite-side pendings can both fill into
+        # a hedged stack, and a manual pending is the same exposure
+        # one step earlier — the same total-exposure rule as the
+        # open-position guard below.
+        for p in pending_entries:
+            if p["symbol_id"] == symbol_id:
+                return self._record(
+                    order,
+                    "SKIPPED_DUPLICATE",
+                    reason=(
+                        f"a {str(p.get('side') or '').upper()} entry for {symbol} "
+                        "is already working on cTrader — not stacking"
+                    ),
+                )
+        # ...and never stack onto an open position in the symbol,
+        # either side, desk or manual: a reverse signal must not
+        # hedge-stack either, and total exposure per symbol is
+        # what the 1%-per-trade mandate budgets. (Dec 10: second
+        # BTCUSD/XAUUSD entries staged while the previous day's
+        # positions were still open; everything stopped out.)
+        for pos in open_positions:
+            if pos.get("symbol_id") != symbol_id:
+                continue
+            side_label = "LONG" if str(pos.get("side") or "").upper() == "BUY" else "SHORT"
+            units = float(pos.get("units") or 0)
+            avg = pos.get("avg_price")
+            avg_txt = f" @ {_fmt_price(float(avg), digits)}" if avg else ""
+            return self._record(
+                order,
+                "SKIPPED_DUPLICATE",
+                reason=(
+                    f"cTrader position already open for {symbol} "
+                    f"({side_label} {units:g}{avg_txt}) — not stacking"
+                ),
+            )
 
         # Live-quote guards: stop breach + entry drift.
         bid, ask = raw_quotes.get(symbol_id, (None, None))

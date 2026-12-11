@@ -577,6 +577,56 @@ def test_trading_session_zero_digits_means_unknown_not_two():
     assert ts.spots([BTC_ID])[BTC_ID] == (47399.66, 47400.34)
 
 
+def test_trading_session_open_positions_reads_reconcile():
+    # The desk's anti-stacking check reads open positions through
+    # the same reconcile path as fetch_snapshot. Volumes cross the
+    # boundary in real units (wire volume is x100).
+    class _ReconcileRawSession:
+        def call(self, req):
+            assert type(req).__name__ == "ProtoOAReconcileReq"
+            return oa.ProtoOAReconcileRes(
+                position=[
+                    oam.ProtoOAPosition(
+                        positionId=777,
+                        price=49676.0,
+                        tradeData=oam.ProtoOATradeData(
+                            symbolId=BTC_ID, volume=65, tradeSide=oam.ProtoOATradeSide.BUY
+                        ),
+                    ),
+                    oam.ProtoOAPosition(
+                        positionId=778,
+                        price=3779.17,
+                        tradeData=oam.ProtoOATradeData(
+                            symbolId=41, volume=1900, tradeSide=oam.ProtoOATradeSide.SELL
+                        ),
+                    ),
+                ]
+            )
+
+        def close(self):
+            pass
+
+    ts = ctrader_service.TradingSession(_ReconcileRawSession(), CTID)
+    assert ts.open_positions() == [
+        {
+            "position_id": "777",
+            "symbol_id": BTC_ID,
+            "side": "BUY",
+            "units": 0.65,
+            "avg_price": 49676.0,
+            "label": "",
+        },
+        {
+            "position_id": "778",
+            "symbol_id": 41,
+            "side": "SELL",
+            "units": 19.0,
+            "avg_price": 3779.17,
+            "label": "",
+        },
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Session auth recovery (dashboard frozen at auth_failed)
 #

@@ -54,8 +54,9 @@ def make_order(ticker="XAUUSD", action="BUY", qty=136.9, entry=2600.0, sl=2592.6
 class FakeTradingSession:
     """TradingSession protocol fake."""
 
-    def __init__(self, pending=None, spots=None):
+    def __init__(self, pending=None, spots=None, positions=None):
         self._pending = pending or []
+        self._positions = positions or []
         self._spots = spots or {41: (2600.0, 2600.30), 1: (1.08500, 1.08520)}
         self.placed = []
         self.cancelled = []
@@ -72,6 +73,9 @@ class FakeTradingSession:
 
     def pending_orders(self):
         return list(self._pending)
+
+    def open_positions(self):
+        return list(self._positions)
 
     def place_limit_order(self, **kw):
         self.placed.append(kw)
@@ -145,6 +149,135 @@ def test_stage_already_working_duplicate_skipped(tmp_path):
     (rec,) = desk(session).stage_orders([make_order()], now_utc=NOW, output_path=tmp_path / "s.json")
     assert rec["status"] == "SKIPPED_DUPLICATE"
     assert session.placed == []
+
+
+def test_stage_opposite_side_working_entry_skipped(tmp_path):
+    # Pending dedupe is any-side: a working SELL entry plus a new
+    # BUY could both fill into a hedged stack.
+    pending = [
+        {
+            "order_id": "778",
+            "client_order_id": "matd-XAUUSD-SELL-100-2610.00-2620.00-2590.00-20261130",
+            "symbol_id": 41,
+            "side": "SELL",
+            "filled_units": 0.0,
+            "created_at": NOW - timedelta(days=1),
+        }
+    ]
+    session = FakeTradingSession(pending=pending)
+    (rec,) = desk(session).stage_orders([make_order()], now_utc=NOW, output_path=tmp_path / "s.json")
+    assert rec["status"] == "SKIPPED_DUPLICATE"
+    assert "SELL entry for XAUUSD" in rec["reason"]
+    assert session.placed == []
+
+
+def test_stage_manual_working_entry_skipped(tmp_path):
+    # A manual pending entry is the same exposure one step earlier;
+    # it blocks staging exactly like a desk entry.
+    pending = [
+        {
+            "order_id": "779",
+            "client_order_id": "manual-123",
+            "symbol_id": 41,
+            "side": "BUY",
+            "filled_units": 0.0,
+            "created_at": NOW - timedelta(hours=2),
+        }
+    ]
+    session = FakeTradingSession(pending=pending)
+    (rec,) = desk(session).stage_orders([make_order()], now_utc=NOW, output_path=tmp_path / "s.json")
+    assert rec["status"] == "SKIPPED_DUPLICATE"
+    assert session.placed == []
+
+
+# ------------------------------------------------------------------
+# Open-position stacking guard (Dec 10 cascade, 2026-12-11): the
+# desk deduped same-run and pending desk entries but never checked
+# OPEN cTrader positions, so a second BTCUSD (0.51) and second
+# XAUUSD (20 oz) staged while the previous day's positions were
+# still open; everything stopped out, ~6.1% in a day. Now any open
+# position in the symbol — either side, desk or manual — blocks
+# staging with SKIPPED_DUPLICATE naming the position.
+# ------------------------------------------------------------------
+
+
+def _position(symbol_id=41, side="BUY", units=19.0, avg_price=3779.17, label=""):
+    return {
+        "position_id": "555",
+        "symbol_id": symbol_id,
+        "side": side,
+        "units": units,
+        "avg_price": avg_price,
+        "label": label,
+    }
+
+
+def test_stage_open_position_same_side_skipped(tmp_path, capsys):
+    # Dec 10 replay: XAUUSD long already open, desk stages another BUY.
+    session = FakeTradingSession(positions=[_position()])
+    order = make_order(entry=3785.19, sl=3700.0, tp=3955.0)
+    (rec,) = desk(session).stage_orders([order], now_utc=NOW, output_path=tmp_path / "s.json")
+    assert rec["status"] == "SKIPPED_DUPLICATE"
+    assert "cTrader position already open for XAUUSD (LONG 19 @ 3779.17) — not stacking" in rec["reason"]
+    assert session.placed == []
+    out = capsys.readouterr().out
+    assert "[cTrader Staging] XAUUSD BUY: SKIPPED_DUPLICATE — cTrader position already open" in out
+
+
+def test_stage_open_position_opposite_side_skipped(tmp_path):
+    # A reverse signal must not hedge-stack either.
+    session = FakeTradingSession(positions=[_position(side="SELL", units=19.0, avg_price=3779.17)])
+    order = make_order(entry=3785.19, sl=3700.0, tp=3955.0)
+    (rec,) = desk(session).stage_orders([order], now_utc=NOW, output_path=tmp_path / "s.json")
+    assert rec["status"] == "SKIPPED_DUPLICATE"
+    assert "(SHORT 19 @ 3779.17)" in rec["reason"]
+    assert session.placed == []
+
+
+def test_stage_open_position_other_symbol_stages(tmp_path):
+    # EURUSD position open must not block an XAUUSD entry.
+    session = FakeTradingSession(
+        positions=[_position(symbol_id=1, side="BUY", units=272000.0, avg_price=1.08655)]
+    )
+    (rec,) = desk(session).stage_orders([make_order()], now_utc=NOW, output_path=tmp_path / "s.json")
+    assert rec["status"] == "SUBMITTED"
+    assert len(session.placed) == 1
+
+
+def test_stage_manual_open_position_skipped(tmp_path):
+    # Manual (non-desk) position: total exposure per symbol is
+    # what matters, so it blocks staging exactly like a desk one.
+    # Positions carry no clientOrderId on the wire; the label is
+    # the only origin hint and must not matter.
+    session = FakeTradingSession(positions=[_position(label="manual-123")])
+    order = make_order(entry=3785.19, sl=3700.0, tp=3955.0)
+    (rec,) = desk(session).stage_orders([order], now_utc=NOW, output_path=tmp_path / "s.json")
+    assert rec["status"] == "SKIPPED_DUPLICATE"
+    assert "not stacking" in rec["reason"]
+    assert session.placed == []
+
+
+def test_stage_no_open_positions_submits(tmp_path):
+    session = FakeTradingSession(positions=[])
+    (rec,) = desk(session).stage_orders([make_order()], now_utc=NOW, output_path=tmp_path / "s.json")
+    assert rec["status"] == "SUBMITTED"
+    assert len(session.placed) == 1
+
+
+def test_stage_open_positions_fetch_failure_stages_nothing(tmp_path, capsys):
+    # If the open-positions fetch fails, the desk must not stage
+    # blind: same session-failed path as a pending-orders failure.
+    class BrokenPositionsSession(FakeTradingSession):
+        def open_positions(self):
+            raise ctrader_execution._CTraderError("unreachable")
+
+    session = BrokenPositionsSession()
+    (rec,) = desk(session).stage_orders([make_order()], now_utc=NOW, output_path=tmp_path / "s.json")
+    assert rec["status"] == "REJECTED"
+    assert rec["reason"] == "Open API session: unreachable"
+    assert session.placed == []
+    out = capsys.readouterr().out
+    assert "[cTrader Staging] session failed (unreachable); no cTrader orders staged." in out
 
 
 def test_stage_stop_breached_skipped(tmp_path):
