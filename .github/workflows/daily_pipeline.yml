@@ -1,9 +1,6 @@
 name: Daily Overnight Trading Pipeline
 
 on:
-  schedule:
-    # 13:00 UTC Monday-Friday (London/NY overlap, matching eval_hour_utc=13)
-    - cron: "0 13 * * 1-5"
   workflow_dispatch:
     inputs:
       sample_count:
