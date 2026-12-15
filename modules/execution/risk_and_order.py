@@ -157,6 +157,7 @@ class RiskAndOrderManager:
         equity: Optional[float] = None,
         open_positions: Optional[List[Dict[str, Any]]] = None,
         current_drawdown_pct: float = 0.0,
+        discard: Optional[Dict[str, Any]] = None,
     ) -> Optional[SizedTradeOrder]:
         """Size a trade strictly under 1% risk, R:R, leverage, position, correlation, and drawdown guards.
 
@@ -167,25 +168,35 @@ class RiskAndOrderManager:
             current_drawdown_pct: Portfolio drawdown as a decimal fraction (e.g. ``0.10`` = 10% drawdown).
                 Values ``> 1.0`` are treated as percentage points (e.g. ``10.0`` = 10% -> ``0.10``);
                 sub-1% drawdowns must be passed as decimals (e.g. ``0.005`` for 0.5%).
+            discard: Optional dict; when sizing is refused, ``discard["reason"]``
+                is set to the refusal reason at the point of refusal, so callers
+                (morning brief ticker fates) report the actual gate instead of
+                reconstructing it. Behaviour is identical when omitted.
         """
+
+        def _fail(reason: str) -> None:
+            if discard is not None:
+                discard["reason"] = reason
+            return None
+
         decision = str(getattr(proposal, "decision", None) or getattr(proposal, "action", "HOLD")).upper().strip()
         if decision not in ("BUY", "SELL"):
-            return None
+            return _fail(f"decision is {decision or 'empty'}, not BUY/SELL")
 
         entry = self._safe_finite_float(getattr(proposal, "entry_price", None))
         stop = self._safe_finite_float(getattr(proposal, "stop_loss", None))
         tp1 = self._safe_finite_float(getattr(proposal, "take_profit_1", None))
         if entry is None or stop is None or tp1 is None:
-            return None
+            return _fail("non-finite entry/stop/take-profit in proposal")
         per_unit_risk = abs(entry - stop)
 
         if entry <= 0.0 or stop <= 0.0 or tp1 <= 0.0 or per_unit_risk <= 1e-12:
-            return None
+            return _fail("non-positive entry/stop/take-profit or zero stop distance")
 
         if decision == "BUY" and not (stop < entry < tp1):
-            return None
+            return _fail("invalid BUY bracket geometry (need stop < entry < TP1)")
         if decision == "SELL" and not (tp1 < entry < stop):
-            return None
+            return _fail("invalid SELL bracket geometry (need TP1 < entry < stop)")
 
         # R:R check (both proposal attribute and price-implied geometry)
         actual_rr = abs(tp1 - entry) / per_unit_risk
@@ -193,12 +204,12 @@ class RiskAndOrderManager:
         prop_rr = self._safe_finite_float(getattr(proposal, "reward_to_risk", None))
         if prop_rr is None or actual_rr + 1e-9 < min_rr or prop_rr + 1e-9 < min_rr:
             print(f"[Risk Manager] Discarding {proposal.ticker}: R:R ({actual_rr:.2f}) < minimum ({min_rr:.2f})")
-            return None
+            return _fail(f"R:R ({actual_rr:.2f}) < minimum ({min_rr:.2f})")
 
         # Drawdown circuit breaker (accepts decimal 0.10 or percentage 10.0)
         dd_val = self._safe_finite_float(current_drawdown_pct)
         if dd_val is None:
-            return None
+            return _fail("non-finite drawdown input")
         dd = abs(dd_val)
         if dd > 1.0:
             dd = dd / 100.0
@@ -207,13 +218,16 @@ class RiskAndOrderManager:
                 f"[Risk Manager] Circuit breaker active: drawdown {dd*100:.2f}% >= "
                 f"{self.risk_config.drawdown_circuit_breaker_pct*100:.2f}%"
             )
-            return None
+            return _fail(
+                f"drawdown circuit breaker active ({dd*100:.2f}% >= "
+                f"{self.risk_config.drawdown_circuit_breaker_pct*100:.2f}%)"
+            )
 
         # Equity resolution
         if equity is not None:
             resolved_equity = self._safe_finite_float(equity)
             if resolved_equity is None or resolved_equity <= 0.0:
-                return None
+                return _fail("equity override non-finite or non-positive")
         else:
             fallback_equity = self._safe_finite_float(self.risk_config.portfolio_equity)
             resolved_equity = fallback_equity if fallback_equity is not None else 0.0
@@ -226,13 +240,13 @@ class RiskAndOrderManager:
                 except Exception:
                     pass
             if not math.isfinite(resolved_equity) or resolved_equity <= 0.0:
-                return None
+                return _fail("resolved equity non-finite or non-positive")
 
         # Concurrent positions & duplicate ticker check
         positions = list(open_positions or [])
         if len(positions) >= int(self.risk_config.max_concurrent_positions):
             print(f"[Risk Manager] Discarding {proposal.ticker}: max concurrent positions ({self.risk_config.max_concurrent_positions}) reached")
-            return None
+            return _fail(f"max concurrent positions ({self.risk_config.max_concurrent_positions}) reached")
 
         target_ticker = proposal.ticker.upper().strip()
         target_aliases = self._symbol_aliases(target_ticker)
@@ -240,7 +254,7 @@ class RiskAndOrderManager:
             pos_sym = str(pos.get("ticker") or pos.get("symbol") or "").upper().strip()
             if pos_sym and (pos_sym == target_ticker or bool(target_aliases & self._symbol_aliases(pos_sym))):
                 print(f"[Risk Manager] Discarding {proposal.ticker}: position already open ({pos_sym})")
-                return None
+                return _fail(f"position already open ({pos_sym})")
 
         # Notional leverage cap
         target_dollar_risk = resolved_equity * float(self.risk_config.max_risk_pct)
@@ -253,7 +267,7 @@ class RiskAndOrderManager:
                 n_val = self._safe_finite_float(raw_notional)
                 if n_val is None:
                     print(f"[Risk Manager] Discarding {proposal.ticker}: non-finite open position notional")
-                    return None
+                    return _fail("non-finite open position notional")
                 open_notional += abs(n_val)
             else:
                 raw_qty_pos = pos.get("qty") if pos.get("qty") is not None else pos.get("quantity")
@@ -261,7 +275,7 @@ class RiskAndOrderManager:
                     p_qty = self._safe_finite_float(raw_qty_pos)
                     if p_qty is None:
                         print(f"[Risk Manager] Discarding {proposal.ticker}: non-finite open position qty")
-                        return None
+                        return _fail("non-finite open position qty")
                 else:
                     p_qty = 0.0
 
@@ -270,25 +284,25 @@ class RiskAndOrderManager:
                     p_px = self._safe_finite_float(raw_px_pos)
                     if p_px is None:
                         print(f"[Risk Manager] Discarding {proposal.ticker}: non-finite open position price")
-                        return None
+                        return _fail("non-finite open position price")
                 else:
                     p_px = 0.0
 
                 open_notional += abs(p_qty) * abs(p_px)
 
         if not math.isfinite(open_notional):
-            return None
+            return _fail("non-finite aggregate open notional")
 
         max_trade_notional = resolved_equity * float(self.risk_config.max_leverage_per_trade)
         remaining_port_notional = max(0.0, resolved_equity * float(self.risk_config.max_portfolio_leverage) - open_notional)
         allowed_notional = min(max_trade_notional, remaining_port_notional)
         if not math.isfinite(allowed_notional) or allowed_notional <= 1e-9:
             print(f"[Risk Manager] Discarding {proposal.ticker}: portfolio leverage capacity exhausted")
-            return None
+            return _fail("portfolio leverage capacity exhausted")
 
         capped_qty = min(raw_qty, allowed_notional / entry)
         if not math.isfinite(capped_qty) or capped_qty <= 0.0:
-            return None
+            return _fail("leverage-capped quantity non-finite or zero")
 
         if self._is_fractional_instrument(target_ticker):
             if capped_qty >= 1.0:
@@ -299,7 +313,7 @@ class RiskAndOrderManager:
             qty = float(math.floor(capped_qty))
 
         if qty <= 0.0:
-            return None
+            return _fail("quantity floors to zero at instrument step")
 
         actual_dollar_risk = round(qty * per_unit_risk, 2)
         actual_notional = round(qty * entry, 2)
@@ -317,7 +331,7 @@ class RiskAndOrderManager:
                         pos_risk_val = self._safe_finite_float(raw_pos_risk)
                         if pos_risk_val is None:
                             print(f"[Risk Manager] Discarding {proposal.ticker}: non-finite open position dollar_risk")
-                            return None
+                            return _fail("non-finite open position dollar_risk")
                         pos_risk = abs(pos_risk_val)
                     else:
                         raw_qty_pos = pos.get("qty") if pos.get("qty") is not None else pos.get("quantity")
@@ -325,7 +339,7 @@ class RiskAndOrderManager:
                             p_qty = self._safe_finite_float(raw_qty_pos)
                             if p_qty is None:
                                 print(f"[Risk Manager] Discarding {proposal.ticker}: non-finite open position qty")
-                                return None
+                                return _fail("non-finite open position qty")
                         else:
                             p_qty = 0.0
 
@@ -334,7 +348,7 @@ class RiskAndOrderManager:
                             p_entry = self._safe_finite_float(raw_entry_pos)
                             if p_entry is None:
                                 print(f"[Risk Manager] Discarding {proposal.ticker}: non-finite open position entry_price")
-                                return None
+                                return _fail("non-finite open position entry_price")
                         else:
                             p_entry = 0.0
 
@@ -343,7 +357,7 @@ class RiskAndOrderManager:
                             p_sl = self._safe_finite_float(raw_sl_pos)
                             if p_sl is None:
                                 print(f"[Risk Manager] Discarding {proposal.ticker}: non-finite open position stop_loss")
-                                return None
+                                return _fail("non-finite open position stop_loss")
                         else:
                             p_sl = p_entry
 
@@ -359,7 +373,10 @@ class RiskAndOrderManager:
                     f"[Risk Manager] Discarding {proposal.ticker}: correlated USD risk "
                     f"(${same_dir_usd_risk + actual_dollar_risk:,.2f} > ${max_corr_risk:,.2f})"
                 )
-                return None
+                return _fail(
+                    f"correlated USD risk (${same_dir_usd_risk + actual_dollar_risk:,.2f} "
+                    f"> ${max_corr_risk:,.2f})"
+                )
 
         tp2 = self._safe_finite_float(getattr(proposal, "take_profit_2", None))
         tp3 = self._safe_finite_float(getattr(proposal, "take_profit_3", None))
@@ -897,6 +914,28 @@ class RiskAndOrderManager:
             results.append(record)
         return results
 
+    @staticmethod
+    def _format_fate_line(fate: Dict[str, Any]) -> str:
+        """One compact line stating a non-sized ticker's actual fate."""
+        ticker = str(fate.get("ticker") or "?").upper()
+        outcome = str(fate.get("outcome") or "").upper().replace("_", " ")
+        reason = str(fate.get("reason") or "").strip()
+        line = f"  - {ticker}: {outcome}"
+        if reason:
+            line += f" — {reason}"
+        score = fate.get("consensus_score")
+        direction = str(fate.get("consensus_direction") or "").strip()
+        if isinstance(score, (int, float)) and direction:
+            detail = f"{score*100:.0f}% {direction}"
+            snr = fate.get("path_snr")
+            net = fate.get("net_expected_return_pct")
+            if isinstance(snr, (int, float)):
+                detail += f", SNR {snr:.2f}"
+            if isinstance(net, (int, float)):
+                detail += f", NetE {net:+.2f}%"
+            line += f" ({detail})"
+        return line
+
     def generate_morning_brief(
         self,
         macro: MacroBrief,
@@ -904,8 +943,18 @@ class RiskAndOrderManager:
         output_file: Optional[Path] = None,
         output_path: Optional[Path] = None,
         notes: Optional[List[str]] = None,
+        fates: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
-        """Format the authoritative 07:30 Morning Brief."""
+        """Format the authoritative 07:30 Morning Brief.
+
+        ``fates`` carries the per-ticker outcome recorded at each
+        pipeline stage (FORECAST_FAILED / FILTERED / VETOED /
+        DISCARDED / SIZED, with the gate's own reason). Non-sized
+        fates are listed verbatim so a zero-trade morning states
+        what actually stopped each ticker — the brief previously
+        blamed the consensus filter for every empty day, including
+        run #25 where consensus passed and a macro veto fired.
+        """
         now_utc = datetime.now(timezone.utc)
         lines = []
         lines.append("=" * 70)
@@ -918,7 +967,10 @@ class RiskAndOrderManager:
 
         lines.append("\n🎯 TOP VETTED TRADE SETUPS (KRONOS CONSENSUS + 1% RISK SIZING):")
         if not trades:
-            lines.append("  [No trades passed the strict 70% Kronos consensus and 1:2 R:R filter today.]")
+            if fates:
+                lines.append("  [No trades sized today — per-ticker fates below.]")
+            else:
+                lines.append("  [No trades sized today.]")
         else:
             for idx, t in enumerate(trades[:3], 1):
                 lines.append(f"\n[{idx}] {t.ticker} - {t.action} (Risk: ${t.dollar_risk:,.2f} | R:R 1:{t.reward_to_risk})")
@@ -935,6 +987,15 @@ class RiskAndOrderManager:
                         "notional leverage cap bound, not the 1% risk target."
                     )
                 lines.append(f"    ⚠️ WHY THIS COULD FAIL: {t.why_this_could_fail}")
+
+        non_sized_fates = [
+            f for f in (fates or [])
+            if str(f.get("outcome") or "").upper() != "SIZED"
+        ]
+        if non_sized_fates:
+            lines.append("\n📋 TICKER FATES (NOT SIZED):")
+            for fate in non_sized_fates:
+                lines.append(self._format_fate_line(fate))
 
         if notes:
             lines.append("\n🧹 DESK OPS:")

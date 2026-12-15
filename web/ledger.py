@@ -115,10 +115,23 @@ def init_db(db_path: Optional[Path] = None) -> Path:
                 market_regime TEXT NOT NULL,
                 geopolitical_risk_score REAL NOT NULL,
                 headlines_json TEXT NOT NULL,
-                brief_text TEXT NOT NULL
+                brief_text TEXT NOT NULL,
+                fates_json TEXT
             )
             """
         )
+        # Pre-fates databases lack the column; add it in place.
+        if is_pg:
+            row = conn.execute(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_name = 'pipeline_runs' AND column_name = 'fates_json'"
+            ).fetchone()
+            has_fates_col = row is not None
+        else:
+            cols = conn.execute("PRAGMA table_info(pipeline_runs)").fetchall()
+            has_fates_col = any(c[1] == "fates_json" for c in cols)
+        if not has_fates_col:
+            conn.execute("ALTER TABLE pipeline_runs ADD COLUMN fates_json TEXT")
         conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS predictions (
@@ -175,8 +188,15 @@ def record_pipeline_snapshot(
     horizon_hours: int = 12,
     timestamp_utc: Optional[str] = None,
     db_path: Optional[Path] = None,
+    fates: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
-    """Persist an overnight pipeline run and all ticker predictions."""
+    """Persist an overnight pipeline run and all ticker predictions.
+
+    ``fates`` is the per-ticker outcome list recorded at each
+    pipeline stage (FORECAST_FAILED / FILTERED / VETOED /
+    DISCARDED / SIZED + reason); stored on the run as ``fates``
+    (additive field — older runs read back with an empty list).
+    """
     init_db(db_path)
     ts = timestamp_utc or datetime.now(timezone.utc).isoformat()
     run_id = datetime.now(timezone.utc).strftime("run_%Y%m%d_%H%M%S")
@@ -225,6 +245,7 @@ def record_pipeline_snapshot(
                     "geopolitical_risk_score": float(geopolitical_risk_score),
                     "headlines_json": json.dumps(headlines),
                     "brief_text": brief_text,
+                    "fates_json": json.dumps(fates or []),
                 }
             },
             upsert=True,
@@ -239,18 +260,27 @@ def record_pipeline_snapshot(
             _q(
                 """
                 INSERT INTO pipeline_runs
-                (run_id, timestamp_utc, market_regime, geopolitical_risk_score, headlines_json, brief_text)
-                VALUES (?, ?, ?, ?, ?, ?)
+                (run_id, timestamp_utc, market_regime, geopolitical_risk_score, headlines_json, brief_text, fates_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(run_id) DO UPDATE SET
                     timestamp_utc = excluded.timestamp_utc,
                     market_regime = excluded.market_regime,
                     geopolitical_risk_score = excluded.geopolitical_risk_score,
                     headlines_json = excluded.headlines_json,
-                    brief_text = excluded.brief_text
+                    brief_text = excluded.brief_text,
+                    fates_json = excluded.fates_json
                 """,
                 is_pg,
             ),
-            (run_id, ts, market_regime, float(geopolitical_risk_score), json.dumps(headlines), brief_text),
+            (
+                run_id,
+                ts,
+                market_regime,
+                float(geopolitical_risk_score),
+                json.dumps(headlines),
+                brief_text,
+                json.dumps(fates or []),
+            ),
         )
         for doc in pred_docs:
             conn.execute(
@@ -309,6 +339,10 @@ def list_runs(limit: int = 10, db_path: Optional[Path] = None) -> List[Dict[str,
             d["headlines"] = json.loads(d.pop("headlines_json", "[]"))
         except Exception:
             d["headlines"] = []
+        try:
+            d["fates"] = json.loads(d.pop("fates_json", None) or "[]")
+        except Exception:
+            d["fates"] = []
         out.append(d)
     return out
 

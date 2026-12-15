@@ -1109,7 +1109,10 @@ def test_T2_F8_06_morning_brief_empty_and_over_3_trades_boundary():
     macro = make_macro_brief(headlines=[f"- Line {i}" for i in range(1, 7)])
 
     empty_text = mgr.generate_morning_brief(macro, [])
-    assert "no trades passed" in empty_text.lower()
+    # The brief no longer blames the consensus filter for every
+    # empty day (run #25 was a committee macro veto); without fate
+    # data it states only that nothing sized.
+    assert "no trades sized" in empty_text.lower()
 
     five_orders = [make_sized_order(ticker=t) for t in ("XAUUSD", "EURUSD", "NVDA", "SPY", "BTCUSD")]
     capped_text = mgr.generate_morning_brief(macro, five_orders)

@@ -39,6 +39,26 @@ from modules.world_monitor.scout import WorldMonitorScout
 
 _DUKASCOPY_LIVE_TICKERS = {"EURUSD", "GBPUSD", "USDJPY", "XAUUSD"}
 
+# Universe ticker -> Yahoo Finance symbol for the live forecast fetch.
+# USTEC/US30 are the cTrader index-CFD names; Yahoo carries the same
+# indices as ^NDX (Nasdaq-100) / ^DJI (Dow Jones Industrial Average),
+# matching the Dukascopy validation instruments USATECH.IDX-USD /
+# USA30.IDX-USD. QQQ/DIA were rejected as forecast sources: they are
+# already separate universe members (and the Alpaca proxies), so
+# forecasting USTEC from QQQ would duplicate a signal, not add one.
+# Before this mapping existed, USTEC/US30 fell through to a literal
+# yfinance lookup of "USTEC"/"US30", returned empty, and failed to
+# forecast on every run (run #13 defect, 2026-12-04).
+_YFINANCE_SYMBOL_MAP = {
+    "EURUSD": "EURUSD=X",
+    "GBPUSD": "GBPUSD=X",
+    "USDJPY": "JPY=X",
+    "XAUUSD": "GC=F",
+    "BTCUSD": "BTC-USD",
+    "USTEC": "^NDX",
+    "US30": "^DJI",
+}
+
 
 def _validate_live_ohlcv(df: pd.DataFrame, ticker: str) -> pd.DataFrame:
     """Validate and normalize live OHLCV bars to ascending UTC DatetimeIndex with finite positive OHLC."""
@@ -120,17 +140,7 @@ def fetch_recent_market_data(ticker: str, lookback_bars: Optional[int] = None) -
                 dukas_err = exc
         print(f"[Pipeline] Dukascopy V1 live fetch notice for {sym_upper} ({dukas_err}). Falling back to yfinance.")
 
-    yf_symbol = sym_upper
-    if sym_upper == "EURUSD":
-        yf_symbol = "EURUSD=X"
-    elif sym_upper == "GBPUSD":
-        yf_symbol = "GBPUSD=X"
-    elif sym_upper == "USDJPY":
-        yf_symbol = "JPY=X"
-    elif sym_upper == "XAUUSD":
-        yf_symbol = "GC=F"
-    elif sym_upper == "BTCUSD":
-        yf_symbol = "BTC-USD"
+    yf_symbol = _YFINANCE_SYMBOL_MAP.get(sym_upper, sym_upper)
 
     period = "3mo" if eff_lookback > 250 else "1mo"
     try:
@@ -266,6 +276,37 @@ def run_overnight_pipeline(
     print(f"Geopolitical Risk:    {macro_brief.geopolitical_risk_score:.2f}", flush=True)
     print(f"Flagged Tickers:      {', '.join(macro_brief.flagged_tickers)}", flush=True)
 
+    # Per-ticker fates, recorded at the stage that decides them and
+    # threaded into the morning brief + persisted snapshot. A
+    # zero-trade morning must state what actually stopped each
+    # ticker (run #25: consensus passed, committee macro veto
+    # fired, but the brief blamed the consensus filter).
+    fates: Dict[str, Dict[str, Any]] = {}
+    for _t in watchlist:
+        if _t not in macro_brief.flagged_tickers:
+            fates[_t] = {
+                "ticker": _t,
+                "outcome": "NOT_FLAGGED",
+                "reason": "not flagged by scout",
+            }
+
+    def _filter_reason(forecast: Any) -> str:
+        """Name the forecaster filter component(s) that failed."""
+        parts = []
+        if forecast.consensus_score < cfg.kronos.min_consensus_pct:
+            parts.append(
+                f"consensus {forecast.consensus_score*100:.0f}% "
+                f"< {cfg.kronos.min_consensus_pct*100:.0f}%"
+            )
+        if forecast.path_snr < cfg.kronos.min_path_snr:
+            parts.append(f"SNR {forecast.path_snr:.2f} < {cfg.kronos.min_path_snr:.2f}")
+        if forecast.net_expected_return_pct < cfg.kronos.min_net_expected_return_pct:
+            parts.append(
+                f"NetE {forecast.net_expected_return_pct:+.2f}% "
+                f"< {cfg.kronos.min_net_expected_return_pct:.2f}%"
+            )
+        return "; ".join(parts) or "forecaster filter"
+
     # 2. 02:00 UTC Forecaster: Kronos Base Multi-Path Sampling
     forecaster = KronosPathForecaster()
     all_forecasts = []
@@ -309,8 +350,21 @@ def run_overnight_pipeline(
                 flush=True,
             )
 
+            fate = {
+                "ticker": ticker,
+                "consensus_direction": forecast.consensus_direction,
+                # Native floats: fates are JSON-persisted in the snapshot.
+                "consensus_score": float(forecast.consensus_score),
+                "path_snr": float(forecast.path_snr),
+                "net_expected_return_pct": float(forecast.net_expected_return_pct),
+            }
             if forecast.passes_filter:
                 surviving_candidates.append((ticker, forecast))
+                fate["outcome"] = "PASSED_FILTER"
+            else:
+                fate["outcome"] = "FILTERED"
+                fate["reason"] = _filter_reason(forecast)
+            fates[ticker] = fate
             all_forecasts.append(
                 {
                     "ticker": ticker,
@@ -326,6 +380,11 @@ def run_overnight_pipeline(
             )
         except Exception as exc:
             print(f"      [!] Failed to forecast {ticker}: {exc}", flush=True)
+            fates[ticker] = {
+                "ticker": ticker,
+                "outcome": "FORECAST_FAILED",
+                "reason": str(exc),
+            }
 
     # 3. 03:00 UTC Committee: TradingAgents Debate + Quantitative/Macro HOLD Vetoes
     committee = TradingCommittee()
@@ -343,6 +402,9 @@ def run_overnight_pipeline(
         if decision not in ("BUY", "SELL"):
             veto_msg = getattr(proposal, "veto_reason", "") or "Committee recommended HOLD"
             print(f"  --> VETOED {ticker} -> HOLD ({veto_msg})", flush=True)
+            fate = fates.setdefault(ticker, {"ticker": ticker})
+            fate["outcome"] = "VETOED"
+            fate["reason"] = veto_msg
             continue
         trade_proposals.append(proposal)
 
@@ -364,13 +426,25 @@ def run_overnight_pipeline(
         flush=True,
     )
     for prop in trade_proposals:
+        discard: Dict[str, Any] = {}
         order = risk_manager.size_trade(
             prop,
             equity=equity,
             open_positions=open_positions,
             current_drawdown_pct=current_drawdown_pct,
+            discard=discard,
         )
+        fate = fates.setdefault(prop.ticker, {"ticker": prop.ticker})
+        if not order:
+            fate["outcome"] = "DISCARDED"
+            fate["reason"] = discard.get("reason") or "discarded by Risk Manager"
         if order:
+            fate["outcome"] = "SIZED"
+            fate.pop("reason", None)
+            fate["side"] = order.action
+            fate["entry_price"] = order.entry_price
+            fate["stop_loss"] = order.stop_loss
+            fate["take_profit_1"] = order.take_profit_1
             sized_trades.append(order)
             open_positions.append(
                 {
@@ -420,8 +494,12 @@ def run_overnight_pipeline(
         print(f"[cTrader Expiry Sweep] skipped: {exc}", flush=True)
 
     # 5. 07:30 UTC Morning Brief Delivery
+    ordered_fates = [fates[t] for t in watchlist if t in fates]
+    ordered_fates += [f for t, f in fates.items() if t not in watchlist]
     print("\n[07:30 Morning Brief]", flush=True)
-    brief_text = risk_manager.generate_morning_brief(macro_brief, sized_trades, notes=sweep_notes)
+    brief_text = risk_manager.generate_morning_brief(
+        macro_brief, sized_trades, notes=sweep_notes, fates=ordered_fates
+    )
     print(brief_text, flush=True)
 
     # 6. 09:25 EST/EDT Order Staging (always update staged_bracket_orders.json, even when [])
@@ -490,6 +568,7 @@ def run_overnight_pipeline(
             forecasts=all_forecasts,
             orders=staged,
             horizon_hours=eff_pred_len,
+            fates=ordered_fates,
         )
     except Exception as exc:
         print(f"[Dashboard] Snapshot persistence skipped: {exc}", flush=True)
@@ -503,6 +582,7 @@ def run_overnight_pipeline(
         "processed_tickers": processed_tickers,
         "sized_trades": sized_trades,
         "staged_orders": staged,
+        "fates": ordered_fates,
     }
 
 
