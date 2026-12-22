@@ -84,11 +84,26 @@ def overview() -> Dict[str, Any]:
 
     latest_run = runs[0] if runs else None
 
+    # Blotter rows come from the latest run's persisted dispatch
+    # records (shared ledger). The local staged_bracket_orders.json
+    # is only a fallback for a pipeline that ran on this host — in
+    # the CI/watchdog era that file never reaches Railway, and
+    # serving it made the blotter structurally always empty.
+    run_staged = (latest_run or {}).get("staged_orders") or []
+    if run_staged:
+        staged_orders, staged_source = run_staged, "latest_run"
+    elif artifacts["staged_orders"]:
+        staged_orders, staged_source = artifacts["staged_orders"], "local_file"
+    else:
+        staged_orders = []
+        staged_source = "latest_run" if latest_run else "none"
+
     return {
         "latest_run": latest_run,
         "latest_brief_file": artifacts["latest_brief_file"],
         "latest_brief_text": artifacts["latest_brief_text"],
-        "staged_orders": artifacts["staged_orders"],
+        "staged_orders": staged_orders,
+        "staged_orders_source": staged_source,
         "watchlist": cfg.default_tickers,
         "consensus_gate": cfg.kronos.min_consensus_pct,
         "risk_per_trade_pct": cfg.risk.max_risk_pct,

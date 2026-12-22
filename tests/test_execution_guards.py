@@ -339,3 +339,50 @@ def test_buying_power_fetch_failure_fails_open():
     res = mgr.stage_alpaca_bracket_order(_qqq_order(), now_utc=_NOW_BP)
     assert res["status"] == "SUBMITTED"
     assert res["payload"]["qty"] == 77
+
+
+# ------------------------------------------------------------------
+# Staging count honesty (run #26, 2026-12-15): the log claimed
+# "Staged 2 bracket orders" when only the EURUSD/FXE bracket was
+# dispatched — BTCUSD is UNSUPPORTED on Alpaca (no crypto brackets)
+# but was still counted, because stage_bracket_orders returns every
+# blueprint (audit trail) and both log lines printed len(results).
+# The summary must count only SUBMITTED as dispatched and name the
+# rest with their status.
+# ------------------------------------------------------------------
+
+
+def test_staging_log_counts_only_dispatched_orders(tmp_path, capsys):
+    mgr = _manager()
+    client = _BPClient("10000000.00")
+    mgr.alpaca_client = client
+    fresh = datetime.now(timezone.utc).isoformat()
+    eur = _fxe_order()
+    eur.staged_at = fresh
+    btc = _order(ticker="BTCUSD", qty=0.5, entry=90000.0, sl=88000.0, tp=94000.0)
+    btc.staged_at = fresh
+    results = mgr.stage_bracket_orders(
+        [eur, btc], dry_run=False, output_file=tmp_path / "s.json",
+        proxy_prices={"EURUSD": 97.14},
+    )
+    # Audit trail unchanged: both blueprints returned and persisted.
+    assert [o.status for o in results] == ["SUBMITTED", "UNSUPPORTED"]
+    assert len(client.submitted) == 1
+    out = capsys.readouterr().out
+    assert "1/2 dispatched" in out
+    assert "not dispatched: BTCUSD=UNSUPPORTED" in out
+    assert "Saved 2 orders" not in out
+
+
+def test_staging_summary_dry_run_simulated_is_not_a_failure():
+    orders = [_order(), _order(ticker="NVDA", entry=180.0, sl=175.0, tp=190.0)]
+    for o in orders:
+        o.status = "SIMULATED"
+    assert RiskAndOrderManager.staging_summary(orders, dry_run=True) == (
+        "0/2 dispatched; 2 simulated"
+    )
+    # Same statuses in a live run mean nothing reached the broker.
+    assert RiskAndOrderManager.staging_summary(orders, dry_run=False) == (
+        "0/2 dispatched; not dispatched: SPY=SIMULATED, NVDA=SIMULATED"
+    )
+    assert RiskAndOrderManager.staging_summary([], dry_run=False) == "0/0 dispatched"

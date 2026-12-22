@@ -240,6 +240,32 @@ def _resolve_live_account_state(risk_manager: RiskAndOrderManager, default_equit
     return equity, open_positions, drawdown_pct
 
 
+def _ctrader_failure_records(
+    sized_trades: List[Any], status: str, reason: Optional[str]
+) -> List[Dict[str, Any]]:
+    """Per-blueprint cTrader non-dispatch records for the blotter.
+
+    Used when cTrader staging never produced dispatch records
+    (not configured, or stage_orders raised): without these rows
+    the blotter silently shows Alpaca rows only and the cTrader
+    non-dispatch is invisible. Same shape as a stage_orders record.
+    """
+    return [
+        {
+            "ticker": order.ticker,
+            "side": str(order.action).upper(),
+            "qty": order.quantity,
+            "entry_price": order.entry_price,
+            "stop_loss": order.stop_loss,
+            "take_profit": order.take_profit_1,
+            "status": status,
+            "reason": reason,
+            "broker_order_id": None,
+        }
+        for order in sized_trades
+    ]
+
+
 def run_overnight_pipeline(
     tickers: Optional[List[str]] = None,
     sample_count: Optional[int] = None,
@@ -535,13 +561,18 @@ def run_overnight_pipeline(
         current_prices=current_prices or None,
         proxy_prices=proxy_prices or None,
     )
-    print(f"Staged {len(staged)} bracket orders ({'dry-run' if dry_run else 'live/paper'}).", flush=True)
+    print(
+        f"Alpaca bracket staging: {risk_manager.staging_summary(staged, dry_run=dry_run)} "
+        f"({'dry-run' if dry_run else 'live/paper'}).",
+        flush=True,
+    )
 
     # Mirror the same blueprints onto the cTrader demo via the
     # Open API (real spot instruments instead of ETF proxies).
     # When the Open API app is not configured/authorized the desk is
     # off — and says so, with the reason, instead of skipping in
     # silence (a silent skip hid a dead cTrader path for days).
+    c_results: List[Dict[str, Any]] = []
     try:
         from modules.execution.ctrader_execution import CTraderExecutionDesk
 
@@ -554,11 +585,19 @@ def run_overnight_pipeline(
             print(f"[cTrader Staging] {submitted}/{len(c_results)} blueprints submitted to the cTrader demo.", flush=True)
         else:
             print(f"[cTrader Staging] NOT CONFIGURED: {c_why}", flush=True)
+            # Record the non-dispatch per blueprint so the blotter
+            # shows why cTrader has nothing, instead of silence.
+            c_results = _ctrader_failure_records(sized_trades, "NOT_CONFIGURED", c_why)
     except Exception as exc:
         print(f"[cTrader Staging] skipped: {exc}", flush=True)
+        # Same honesty rule on the exception path: record the
+        # failure per blueprint (exception type only — messages can
+        # carry endpoints/credentials) instead of leaving the
+        # blotter with Alpaca rows only.
+        c_results = _ctrader_failure_records(sized_trades, "ERROR", type(exc).__name__)
 
     try:
-        from web.ledger import record_pipeline_snapshot
+        from web.ledger import normalize_staging_records, record_pipeline_snapshot
 
         record_pipeline_snapshot(
             market_regime=str(macro_brief.market_regime),
@@ -569,6 +608,10 @@ def run_overnight_pipeline(
             orders=staged,
             horizon_hours=eff_pred_len,
             fates=ordered_fates,
+            staging_records=normalize_staging_records(
+                alpaca_records=staged,
+                ctrader_records=c_results,
+            ),
         )
     except Exception as exc:
         print(f"[Dashboard] Snapshot persistence skipped: {exc}", flush=True)
@@ -582,6 +625,7 @@ def run_overnight_pipeline(
         "processed_tickers": processed_tickers,
         "sized_trades": sized_trades,
         "staged_orders": staged,
+        "ctrader_staged_orders": c_results,
         "fates": ordered_fates,
     }
 

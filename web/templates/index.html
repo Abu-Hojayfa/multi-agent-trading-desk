@@ -611,7 +611,7 @@
   <div class="statusbar" aria-label="Desk status">
     <div class="stat-cell"><span class="s-label">REGIME</span><span id="st-regime" class="s-val">—</span></div>
     <div class="stat-cell"><span class="s-label">GEO RISK</span><span id="st-geo" class="s-val">—</span><span id="st-geo-seg" class="seg-meter"></span></div>
-    <div class="stat-cell"><span class="s-label">STAGED</span><span id="st-staged" class="s-val">0</span></div>
+    <div class="stat-cell"><span class="s-label">DISPATCHED</span><span id="st-staged" class="s-val">0</span></div>
     <div class="stat-cell"><span class="s-label">TOTAL RISK</span><span id="st-risk" class="s-val">—</span></div>
     <div class="stat-cell"><span class="s-label">GATE</span><span id="st-gate" class="s-val">≥70%</span></div>
     <div class="stat-cell"><span class="s-label">MANDATE</span><span id="st-mandate" class="s-val">1.0% · R:R ≥ 2.0</span></div>
@@ -640,15 +640,15 @@
         <section class="panel">
           <div class="panel-head">
             <h2 class="panel-title">Desk Exposure</h2>
-            <span id="exp-meta" class="panel-meta">STAGED ONLY</span>
+            <span id="exp-meta" class="panel-meta">LATEST RUN DISPATCH</span>
           </div>
           <div class="panel-body">
-            <div class="kv"><span class="kv-k">Staged orders</span><span id="exp-count" class="kv-v">0</span></div>
+            <div class="kv"><span class="kv-k">Dispatched orders</span><span id="exp-count" class="kv-v">0</span></div>
             <div class="kv"><span class="kv-k">Total $ at risk</span><span id="exp-risk" class="kv-v">—</span></div>
             <div class="kv"><span class="kv-k">Largest single risk</span><span id="exp-max" class="kv-v">—</span></div>
             <div class="kv"><span class="kv-k">Long / Short</span><span id="exp-ls" class="kv-v">—</span></div>
             <div class="ls-bar"><div id="ls-long" class="ls-long" style="width:50%"></div><div id="ls-short" class="ls-short" style="flex:1"></div></div>
-            <div class="kv"><span class="kv-k">Cash position</span><span id="exp-cash" class="kv-v">—</span></div>
+            <div class="kv"><span class="kv-k">Not dispatched</span><span id="exp-notdispatched" class="kv-v">—</span></div>
           </div>
         </section>
       </div>
@@ -657,18 +657,18 @@
       <div class="desk-col">
         <section class="panel">
           <div class="panel-head">
-            <h2 class="panel-title">Order Blotter — Staged Brackets</h2>
+            <h2 class="panel-title">Order Blotter — Latest Run Dispatch</h2>
             <span id="orders-meta" class="panel-meta">—</span>
           </div>
           <div class="table-wrap">
             <table>
               <thead><tr>
-                <th>Symbol</th><th>Side</th>
+                <th>Symbol</th><th>Broker</th><th>Side</th><th>Status</th>
                 <th class="num">Entry</th><th class="num">Stop</th>
                 <th class="num">TP1</th><th class="num">TP2</th><th class="num">TP3</th>
                 <th class="num">Units</th><th class="num">Risk $</th><th class="num">R:R</th>
               </tr></thead>
-              <tbody id="orders-tbody"><tr><td colspan="10" class="empty">LOADING BLOTTER…</td></tr></tbody>
+              <tbody id="orders-tbody"><tr><td colspan="12" class="empty">LOADING BLOTTER…</td></tr></tbody>
             </table>
           </div>
         </section>
@@ -772,7 +772,7 @@
           </select>
           <select id="filter-status" aria-label="Filter by status" onchange="renderPredictions()">
             <option value="">ALL STATUS</option>
-            <option value="STAGED">STAGED</option>
+            <option value="STAGED">OPEN (PENDING RESOLUTION)</option>
             <option value="RESOLVED">RESOLVED</option>
             <option value="FILTERED">FILTERED</option>
           </select>
@@ -1063,8 +1063,19 @@
     function statusTag(st) {
       const s = String(st || "STAGED").toUpperCase();
       if (s === "RESOLVED") return `<span class="tag tag-blue">RESOLVED</span>`;
-      if (s === "STAGED") return `<span class="tag tag-amber">STAGED</span>`;
+      /* STAGED is the prediction-resolution lifecycle, not order
+         state — display it as OPEN so it is never read as dispatch. */
+      if (s === "STAGED") return `<span class="tag tag-amber">OPEN</span>`;
       return `<span class="tag">${esc(s)}</span>`;
+    }
+    function brokerStatusText(r) {
+      return r && r.broker_status ? `<div class="faint mono" style="font-size:10px;">${esc(r.broker_status)}</div>` : "";
+    }
+    function dispatchTag(o) {
+      const s = String((o && o.status) || "UNKNOWN").toUpperCase();
+      const cls = s === "SUBMITTED" ? "tag-blue" : s === "SIMULATED" ? "tag-amber" : "";
+      const title = o && o.reason ? ` title="${esc(o.reason)}"` : "";
+      return `<span class="tag ${cls}"${title}>${esc(s)}</span>`;
     }
 
     /* ================= clocks / sessions / pipeline ================= */
@@ -1175,9 +1186,10 @@
       const filled = Math.round(Math.max(0, Math.min(1, geo)) * 10);
       $("st-geo-seg").innerHTML = Array.from({ length: 10 }, (_, i) =>
         `<i class="${i < filled ? (i < 3 ? "f1" : i < 6 ? "f2" : i < 8 ? "f3" : "f4") : ""}"></i>`).join("");
-      $("st-staged").textContent = String(orders.length);
-      const totalRisk = orders.reduce((a, o) => a + (Number(o.dollar_risk) || 0), 0);
-      $("st-risk").textContent = orders.length ? "$" + fmtNum(totalRisk, 0) : "—";
+      const dispatched = orders.filter((o) => String(o.status || "").toUpperCase() === "SUBMITTED");
+      $("st-staged").textContent = String(dispatched.length);
+      const totalRisk = dispatched.reduce((a, o) => a + (Number(o.dollar_risk) || 0), 0);
+      $("st-risk").textContent = dispatched.length ? "$" + fmtNum(totalRisk, 0) : "—";
       const gatePct = Math.round((data.consensus_gate || 0.7) * 100);
       $("st-gate").textContent = "≥" + gatePct + "%";
       $("st-mandate").textContent = `${((data.risk_per_trade_pct || 0.01) * 100).toFixed(1)}% · R:R ≥ ${Number(data.min_reward_to_risk || 2).toFixed(1)}`;
@@ -1191,15 +1203,18 @@
       $("risk-rr").textContent = `1 : ${Number(data.min_reward_to_risk || 2).toFixed(1)}`;
       $("risk-gate").textContent = `≥ ${gatePct}%`;
 
-      /* exposure */
-      const longs = orders.filter((o) => String(o.action).toUpperCase() === "BUY");
-      const shorts = orders.filter((o) => String(o.action).toUpperCase() === "SELL");
-      $("exp-count").textContent = String(orders.length);
-      $("exp-risk").textContent = orders.length ? "$" + fmtNum(totalRisk, 2) : "—";
-      $("exp-max").textContent = orders.length ? "$" + fmtNum(Math.max(...orders.map((o) => Number(o.dollar_risk) || 0)), 2) : "—";
-      $("exp-ls").textContent = orders.length ? `${longs.length} L / ${shorts.length} S` : "—";
-      $("ls-long").style.width = orders.length ? (longs.length / orders.length) * 100 + "%" : "50%";
-      $("exp-cash").textContent = orders.length ? "Partially invested" : "100% cash";
+      /* exposure: dispatched records only — a SKIPPED/REJECTED
+         blueprint is not exposure, and cash is whatever the broker
+         tabs say, never inferred from this list. */
+      const longs = dispatched.filter((o) => String(o.action).toUpperCase() === "BUY");
+      const shorts = dispatched.filter((o) => String(o.action).toUpperCase() === "SELL");
+      const notDispatched = orders.length - dispatched.length;
+      $("exp-count").textContent = String(dispatched.length);
+      $("exp-risk").textContent = dispatched.length ? "$" + fmtNum(totalRisk, 2) : "—";
+      $("exp-max").textContent = dispatched.length ? "$" + fmtNum(Math.max(...dispatched.map((o) => Number(o.dollar_risk) || 0)), 2) : "—";
+      $("exp-ls").textContent = dispatched.length ? `${longs.length} L / ${shorts.length} S` : "—";
+      $("ls-long").style.width = dispatched.length ? (longs.length / dispatched.length) * 100 + "%" : "50%";
+      $("exp-notdispatched").textContent = orders.length ? String(notDispatched) : "—";
 
       renderOrders();
       renderWatchlist();
@@ -1278,7 +1293,7 @@
         const dir = String(lp.predicted_direction || "").toUpperCase();
         const cls = dir === "BULLISH" ? "up" : dir === "BEARISH" ? "down" : "faint";
         const arrow = dir === "BULLISH" ? "▲" : dir === "BEARISH" ? "▼" : "■";
-        return `<span class="tape-item"><b>${esc(tkr)}</b><span class="${cls}">${arrow} ${Math.round((Number(lp.consensus_score) || 0) * 100)}%</span><span class="dim">${esc(lp.decision || "HOLD")}</span><span class="faint">${esc(lp.status || "")}</span></span>`;
+        return `<span class="tape-item"><b>${esc(tkr)}</b><span class="${cls}">${arrow} ${Math.round((Number(lp.consensus_score) || 0) * 100)}%</span><span class="dim">${esc(lp.decision || "HOLD")}</span><span class="faint">${esc(String(lp.status || "").toUpperCase() === "STAGED" ? "OPEN" : (lp.status || ""))}</span></span>`;
       }).join("");
       $("tape-track").innerHTML = items + items; /* duplicate for seamless loop */
     }
@@ -1286,10 +1301,11 @@
     /* ================= blotter + ladder ================= */
     function renderOrders() {
       const orders = _selectedSymbol ? _orders.filter((o) => String(o.ticker).toUpperCase() === _selectedSymbol) : _orders;
-      $("orders-meta").textContent = `${orders.length} STAGED · EXEC 09:25 ET`;
+      const dispatchedCount = orders.filter((o) => String(o.status || "").toUpperCase() === "SUBMITTED").length;
+      $("orders-meta").textContent = `${dispatchedCount}/${orders.length} DISPATCHED · LATEST RUN`;
       const tbody = $("orders-tbody");
       if (!orders.length) {
-        tbody.innerHTML = `<tr><td colspan="10" class="empty">${_selectedSymbol ? "NO STAGED ORDERS FOR " + esc(_selectedSymbol) : "NO STAGED BRACKET ORDERS — SITTING IN CASH"}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="12" class="empty">${_selectedSymbol ? "NO STAGED RECORDS FOR " + esc(_selectedSymbol) + " IN LATEST RUN" : "NO STAGED RECORDS FROM LATEST RUN"}</td></tr>`;
         _selectedOrder = -1;
         renderLadder();
         return;
@@ -1300,8 +1316,10 @@
         const tkr = o.ticker || "";
         const side = String(o.action || "BUY").toUpperCase();
         return `<tr class="clickable ${i === _selectedOrder ? "selected" : ""}" onclick="selectOrder(${i})">
-          <td class="tkr">${esc(tkr)}</td>
+          <td class="tkr">${esc(tkr)}${o.broker_symbol && String(o.broker_symbol).toUpperCase() !== String(tkr).toUpperCase() ? `<div class="faint mono" style="font-size:10px;">via ${esc(o.broker_symbol)}</div>` : ""}</td>
+          <td class="mono" style="font-size:11px;">${esc(o.broker || "—")}</td>
           <td>${side === "BUY" ? '<span class="tag tag-buy">BUY</span>' : '<span class="tag tag-sell">SELL</span>'}</td>
+          <td>${dispatchTag(o)}${o.reason ? `<div class="faint" style="font-size:10px;max-width:220px;">${esc(o.reason)}</div>` : ""}</td>
           <td class="num">${fmtPrice(o.entry_price, tkr)}</td>
           <td class="num down">${fmtPrice(o.stop_loss, tkr)}</td>
           <td class="num up">${fmtPrice(o.take_profit_1, tkr)}</td>
@@ -1324,7 +1342,7 @@
       const o = orders[_selectedOrder];
       if (!o) {
         $("ladder-meta").textContent = "SELECT AN ORDER";
-        body.innerHTML = `<div class="empty">Select a staged order to see its stop / entry / target geometry to scale.</div>`;
+        body.innerHTML = `<div class="empty">Select a dispatch record to see its stop / entry / target geometry to scale.</div>`;
         return;
       }
       const tkr = o.ticker || "";
@@ -1343,7 +1361,7 @@
       const riskPct = entry ? Math.abs(entry - sl) / entry * 100 : NaN;
       const rewPct = entry ? Math.abs(tp1 - entry) / entry * 100 : NaN;
       const zone = (a, b, cls) => `<div class="ladder-zone ${cls}" style="left:${Math.min(pos(a), pos(b))}%;width:${Math.abs(pos(a) - pos(b))}%"></div>`;
-      $("ladder-meta").textContent = `${tkr} · ${side} · ${fmtNum(o.position_units, 2)} UNITS`;
+      $("ladder-meta").textContent = `${tkr} · ${o.broker || ""} ${side} · ${String(o.status || "").toUpperCase()} · ${fmtNum(o.position_units, 2)} UNITS`;
       body.innerHTML = `
         <div class="ladder" style="padding-bottom:40px;">
           <div class="ladder-track">
@@ -1388,7 +1406,7 @@
           <td>${dirTag(r.predicted_direction)}</td>
           <td class="num">${fmtNum((Number(r.consensus_score) || 0) * 100, 0)}%</td>
           <td>${dirTag(r.decision === "BUY" || r.decision === "SELL" ? r.decision : "NEUTRAL") === "" ? "" : (String(r.decision).toUpperCase() === "BUY" ? '<span class="tag tag-buy">BUY</span>' : String(r.decision).toUpperCase() === "SELL" ? '<span class="tag tag-sell">SELL</span>' : '<span class="tag">HOLD</span>')}</td>
-          <td>${statusTag(r.status)}</td>
+          <td>${statusTag(r.status)}${brokerStatusText(r)}</td>
           <td class="mono" style="font-size:11.5px;">${esc(r.actual_outcome || "PENDING")}</td>
           <td class="num ${pnl == null ? "faint" : Number(pnl) >= 0 ? "up" : "down"}">${pnl == null ? "—" : (Number(pnl) >= 0 ? "+" : "") + fmtNum(pnl, 2) + "%"}</td>
         </tr>`;
@@ -1468,7 +1486,7 @@
           <td>${String(r.decision).toUpperCase() === "BUY" ? '<span class="tag tag-buy">BUY</span>' : String(r.decision).toUpperCase() === "SELL" ? '<span class="tag tag-sell">SELL</span>' : '<span class="tag">HOLD</span>'}</td>
           <td class="num">${fmtPrice(r.entry_price, tkr)}</td>
           <td class="num">${fmtPrice(r.stop_loss, tkr)} / ${fmtPrice(r.tp1, tkr)}</td>
-          <td>${statusTag(r.status)}</td>
+          <td>${statusTag(r.status)}${brokerStatusText(r)}</td>
           <td class="mono" style="font-size:11.5px;">${esc(r.actual_outcome || "PENDING")}</td>
           <td class="num ${pnl == null ? "faint" : Number(pnl) >= 0 ? "up" : "down"}">${pnl == null ? "—" : (Number(pnl) >= 0 ? "+" : "") + fmtNum(pnl, 2) + "%"}</td>
         </tr>`;

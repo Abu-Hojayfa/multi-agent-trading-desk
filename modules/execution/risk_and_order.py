@@ -43,6 +43,11 @@ class SizedTradeOrder:
     # trades so a sub-1% size is never silent.
     intended_dollar_risk: float = 0.0
     leverage_capped: bool = False
+    # Why staging ended where it did (rejection/skip reason from
+    # stage_alpaca_bracket_order). Persisted with the run snapshot so
+    # the blotter can show per-broker dispatch outcomes, not just a
+    # status word.
+    staging_reason: Optional[str] = None
 
 
 class RiskAndOrderManager:
@@ -791,6 +796,39 @@ class RiskAndOrderManager:
                 **scale_note,
             }
 
+    @staticmethod
+    def staging_summary(orders: List[SizedTradeOrder], dry_run: bool = False) -> str:
+        """Count only SUBMITTED orders as dispatched, naming the rest.
+
+        ``stage_bracket_orders`` returns every blueprint it was given —
+        including REJECTED / SKIPPED_* / UNSUPPORTED ones kept for the
+        audit trail — so ``len(results)`` is not a dispatched count.
+        Run #26 (2026-12-15) logged "Staged 2 bracket orders" when only
+        the EURUSD/FXE bracket was dispatched; BTCUSD was UNSUPPORTED
+        (Alpaca has no crypto brackets). In a live run a SIMULATED
+        status likewise means nothing reached the broker (submit
+        failed or no client); in dry-run it is the expected outcome
+        and is reported as simulated, not as a failure.
+        """
+        dispatched = 0
+        simulated = 0
+        not_dispatched: List[str] = []
+        for order in orders:
+            status = str(getattr(order, "status", "") or "").upper().strip()
+            if status == "SUBMITTED":
+                dispatched += 1
+            elif status == "SIMULATED" and dry_run:
+                simulated += 1
+            else:
+                ticker = str(getattr(order, "ticker", "") or "?").upper().strip()
+                not_dispatched.append(f"{ticker}={status or 'UNKNOWN'}")
+        parts = [f"{dispatched}/{len(orders)} dispatched"]
+        if simulated:
+            parts.append(f"{simulated} simulated")
+        if not_dispatched:
+            parts.append("not dispatched: " + ", ".join(not_dispatched))
+        return "; ".join(parts)
+
     def stage_bracket_orders(
         self,
         orders: List[SizedTradeOrder],
@@ -823,6 +861,10 @@ class RiskAndOrderManager:
             dedupe_key = (b_key, str(order.action or "").upper().strip())
             if dedupe_key in seen_keys:
                 order.status = "SKIPPED_DUPLICATE"
+                order.staging_reason = (
+                    f"Duplicate {dedupe_key[1]} bracket for {b_key} in this staging run "
+                    "(one bracket per symbol/side per run)"
+                )
                 print(
                     f"[09:25 Order Staging] Skipped duplicate {dedupe_key[1]} bracket for "
                     f"{b_key} — one bracket per symbol/side per run."
@@ -832,18 +874,27 @@ class RiskAndOrderManager:
             seen_keys.add(dedupe_key)
             c_price = cp_map.get(t_key)
             p_price = pp_map.get(t_key) if t_key in pp_map else pp_map.get(b_key)
-            self.stage_alpaca_bracket_order(
+            outcome = self.stage_alpaca_bracket_order(
                 order,
                 dry_run=dry_run,
                 current_price=c_price,
                 proxy_price=p_price,
             )
+            # Keep the refusal reason on the order itself: the audit
+            # record is what gets persisted with the run snapshot.
+            if isinstance(outcome, dict):
+                reason = outcome.get("reason") or outcome.get("error")
+                if reason:
+                    order.staging_reason = str(reason)
             results.append(order)
 
         with open(dest, "w", encoding="utf-8") as f:
             json.dump([asdict(o) for o in results], f, indent=2)
 
-        print(f"[09:25 Order Staging] Saved {len(results)} orders to {dest.name}")
+        print(
+            f"[09:25 Order Staging] Saved {len(results)} order records to {dest.name} "
+            f"({self.staging_summary(results, dry_run=dry_run)})"
+        )
         return results
 
     def cancel_stale_entries(
