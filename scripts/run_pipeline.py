@@ -266,6 +266,84 @@ def _ctrader_failure_records(
     ]
 
 
+def _finite_metric(value: Any) -> Optional[float]:
+    """Coerce a strength metric to a finite float, else None.
+
+    None / NaN / inf / non-numeric (incl. bool) all read as missing,
+    so a proposal with broken telemetry sorts last instead of
+    crashing the sort or silently ranking first.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def sort_proposals_strongest_first(
+    proposals: List[Any], fates: Dict[str, Dict[str, Any]]
+) -> List[Any]:
+    """Order committee proposals strongest-first for Risk Manager sizing.
+
+    Abu's decision 2026-12-23: SNR descending, then NetE descending.
+    Before this, proposals were sized in scout order (headline
+    relevance + regime bonus) and size_trade's max-concurrent-
+    positions cap rejected whoever arrived after the slots filled —
+    runs #29-#31 discarded the strongest signals that way (run #29:
+    US30, SNR 2.44 / NetE +4.69%, cut at the cap).
+
+    SNR/NetE are read from the per-ticker fate recorded at forecast
+    time (forecast.path_snr / forecast.net_expected_return_pct,
+    verbatim) — not recomputed. Deterministic tie-breakers:
+    consensus/confidence descending, then ticker ascending.
+    Missing/None/NaN metrics sort last at their level, never first.
+    Cap logic, sizing math, gates and fate reasons are untouched;
+    only the order proposals reach size_trade changes. Live-only:
+    the backtester evaluates and sizes one symbol at a time and
+    never builds a multi-proposal list, so it does not share this
+    ordering (live selection now differs from backtest selection;
+    live != validated already).
+    """
+
+    def _key(prop: Any) -> tuple:
+        ticker = str(getattr(prop, "ticker", "") or "").upper().strip()
+        fate = fates.get(ticker) or {}
+        snr = _finite_metric(fate.get("path_snr"))
+        net = _finite_metric(fate.get("net_expected_return_pct"))
+        conf = _finite_metric(getattr(prop, "confidence_score", None))
+        if conf is None:
+            conf = _finite_metric(fate.get("consensus_score"))
+        return (
+            snr is None,
+            -(snr or 0.0),
+            net is None,
+            -(net or 0.0),
+            conf is None,
+            -(conf or 0.0),
+            ticker,
+        )
+
+    return sorted(proposals, key=_key)
+
+
+def _selection_order_note(
+    proposals: List[Any], fates: Dict[str, Dict[str, Any]]
+) -> str:
+    """One-line audit of the sizing order for log + morning brief."""
+    parts = []
+    for prop in proposals:
+        ticker = str(getattr(prop, "ticker", "") or "?").upper().strip()
+        fate = fates.get(ticker) or {}
+        snr = _finite_metric(fate.get("path_snr"))
+        net = _finite_metric(fate.get("net_expected_return_pct"))
+        snr_txt = f"SNR {snr:.2f}" if snr is not None else "SNR n/a"
+        net_txt = f"NetE {net:+.2f}%" if net is not None else "NetE n/a"
+        parts.append(f"{ticker} ({snr_txt}, {net_txt})")
+    return "Selection order (strongest first, SNR then NetE): " + " > ".join(parts)
+
+
 def run_overnight_pipeline(
     tickers: Optional[List[str]] = None,
     sample_count: Optional[int] = None,
@@ -445,12 +523,22 @@ def run_overnight_pipeline(
             risk_manager, cfg.risk.portfolio_equity
         )
 
+    # Strongest-first (SNR, then NetE) so the max-concurrent-
+    # positions cap keeps the strongest signals instead of whoever
+    # the scout happened to list first (runs #29-#31 defect).
+    trade_proposals = sort_proposals_strongest_first(trade_proposals, fates)
+    selection_note: Optional[str] = None
+    if len(trade_proposals) > 1:
+        selection_note = _selection_order_note(trade_proposals, fates)
+
     sized_trades = []
     print(
         f"\n[05:00 Risk Manager: Sizing {len(trade_proposals)} Proposals "
         f"(Equity=${equity:,.2f}, Open={len(open_positions)}, DD={current_drawdown_pct*100:.2f}%)]",
         flush=True,
     )
+    if selection_note:
+        print(f"  {selection_note}", flush=True)
     for prop in trade_proposals:
         discard: Dict[str, Any] = {}
         order = risk_manager.size_trade(
@@ -523,8 +611,11 @@ def run_overnight_pipeline(
     ordered_fates = [fates[t] for t in watchlist if t in fates]
     ordered_fates += [f for t, f in fates.items() if t not in watchlist]
     print("\n[07:30 Morning Brief]", flush=True)
+    brief_notes = list(sweep_notes)
+    if selection_note:
+        brief_notes.append(selection_note)
     brief_text = risk_manager.generate_morning_brief(
-        macro_brief, sized_trades, notes=sweep_notes, fates=ordered_fates
+        macro_brief, sized_trades, notes=brief_notes, fates=ordered_fates
     )
     print(brief_text, flush=True)
 
